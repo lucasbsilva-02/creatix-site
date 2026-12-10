@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="pt-BR" class="js intro">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Creatix | harness da cena 3D (somente dev)</title>
+    <!--
+      Página de teste da trilha B. Segue o contrato do PLAN-v3 §6 (data-state 0–11, [data-stage], classes do <html>,
+      data-logo, variáveis --c-base / --scene-*, evento creatix:themechange). Não faz parte do build de produção:
+      o Vite só empacota index.html.  Parâmetros: ?theme=02
+    -->
+    <style>
+      :root {
+        --c-base: #351324;
+        --c-heading: #f7dce5;
+        --c-text: #f7dce5;
+        --c-wordmark: #f3f4f6;
+        --scene-scheme: dark;
+        --scene-object: #cf9ab0;
+        --scene-object-2: #9c5675;
+        --scene-accent-a: #f04d4d;
+        --scene-accent-b: #e6007e;
+        --scene-key: #ffede3;
+        --scene-rim: #ffd3db;
+        --scene-fill: #e88aa6;
+        --scene-dust: #f7dce5;
+        --band: #f7dce5;
+      }
+      html[data-theme='02'] {
+        --c-base: #fbe8ec;
+        --c-heading: #7b234d;
+        --c-text: #5a1a39;
+        --c-wordmark: #1f2937;
+        --scene-scheme: light;
+        --scene-object: #a9506f;
+        --scene-object-2: #7b234d;
+        --scene-accent-a: #f04d4d;
+        --scene-accent-b: #e6007e;
+        --scene-key: #fff3ec;
+        --scene-rim: #ffc9d2;
+        --scene-fill: #e88ca6;
+        --scene-dust: #7b234d;
+        --band: #7b234d;
+      }
+      * { box-sizing: border-box; }
+      html { background: var(--c-base); }
+      body { margin: 0; font: 400 16px/1.5 Inter, system-ui, sans-serif; color: var(--c-text); background: transparent; }
+      #scene { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; display: block; }
+      section { position: relative; min-height: 100vh; min-height: 100svh; padding: 0 5vw; }
+      section h2 { position: absolute; margin: 0; font: 700 clamp(1.6rem, 3.4vw, 3rem)/1.1 Poppins, system-ui, sans-serif; color: var(--c-heading); max-width: 40vw; }
+      section p { position: absolute; margin: 0; max-width: 34ch; opacity: 0.8; }
+      .stage { position: absolute; pointer-events: none; outline: 1px dashed transparent; }
+      body.show-stages .stage { outline-color: rgba(120, 255, 200, 0.6); }
+      /* 0 e 11: lockup oficial; o símbolo some quando a cena desenha (data-logo=webgl) */
+      .lockup { position: absolute; left: 0; right: 0; margin: 0 auto; top: 32vh; width: min(60vw, 760px); }
+      .lockup svg { width: 100%; height: auto; display: block; overflow: visible; }
+      .lockup .lockup__word { opacity: 0; transition: opacity 0.6s ease-out; }
+      html.lockup-reveal .lockup .lockup__word, .lockup[data-reveal] .lockup__word { opacity: 1; }
+      html:not([data-logo='dom']) .lockup__symbol { opacity: 0; }
+      html.intro section:not(#inicio), html.intro header { visibility: hidden; }
+      html.intro #inicio h1 { opacity: 0; }
+      #inicio h1 { position: absolute; left: 0; right: 0; top: 70%; margin: 0; text-align: center; font: 700 clamp(1.4rem, 3vw, 2.6rem) Poppins, sans-serif; color: var(--c-heading); transition: opacity 0.9s; }
+      header { position: fixed; top: 0; left: 0; right: 0; height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px; z-index: 5; font-size: 13px; }
+      header button { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: var(--c-heading); cursor: pointer; }
+      /* §4: caixas de palco por estado */
+      [data-stage='1'] { right: 6vw; top: 18vh; width: 44vw; height: 64vh; }
+      [data-stage='2'], [data-stage='9'] { inset: 0; }
+      [data-stage='3'] { right: 6vw; top: 18vh; width: 44vw; height: 64vh; }
+      [data-stage='4'] { left: 6vw; top: 18vh; width: 44vw; height: 64vh; }
+      [data-stage='5'] { right: 5vw; bottom: 6vh; width: 58vw; height: 60vh; }
+      [data-stage='6'] { left: 30vw; top: 8vh; width: 40vw; height: 48vh; }
+      [data-stage='7'] { left: 6vw; top: 24vh; width: 88vw; height: 38vh; }
+      [data-stage='8'] { left: 34vw; top: 24vh; width: 32vw; height: 36vh; }
+      #duvidas { background: var(--band); }
+      #duvidas h2 { color: var(--c-base); left: 5vw; top: 20vh; }
+      .t-left { left: 5vw; } .t-right { right: 5vw; text-align: left; }
+      h2.t-right { max-width: 34vw; }
+      @media (max-width: 760px) {
+        section h2 { max-width: 88vw; }
+        [data-stage='1'], [data-stage='3'], [data-stage='4'], [data-stage='5'], [data-stage='6'], [data-stage='8'] { left: 8vw; right: auto; top: 11vh; bottom: auto; width: 84vw; height: 42vh; }
+        [data-stage='7'] { left: 4vw; top: 22vh; width: 92vw; height: 26vh; }
+        .lockup { width: 82vw; }
+        .t-right { right: auto; left: 5vw; }
+        h2.t-right { max-width: 88vw; }
+      }
+    </style>
+  </head>
+  <body class="show-stages">
+    <canvas id="scene" aria-hidden="true"></canvas>
+    <header>
+      <span>harness 3D</span>
+      <button data-theme-btn="01">tema 01</button>
+      <button data-theme-btn="02">tema 02</button>
+      <button id="toggle-stages">palcos</button>
+    </header>
+    <main id="app"></main>
+
+    <script type="module">
+      import { lockupSvg } from '/src/brand/logo.ts';
+      import { initScene } from '/src/sceneBridge.ts';
+
+      const params = new URLSearchParams(location.search);
+      if (params.get('theme')) document.documentElement.dataset.theme = params.get('theme');
+      if (params.get('stages') === '0') document.body.classList.remove('show-stages');
+
+      const LABELS = ['inicio', 'sobre', 'servicos', 'software', 'ia', 'sites', 'produtos', 'processo', 'modelos', 'solucoes', 'duvidas', 'contato'];
+      const STAGED = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+      const html = LABELS.map((id, n) => {
+        let inner = '';
+        if (n === 0 || n === 11) {
+          inner = `<div class="lockup">${lockupSvg({ idPrefix: 'l' + n, wordmarkColor: 'var(--c-wordmark)' })}</div>`;
+          if (n === 0) inner += '<h1>Ideias em movimento.</h1>';
+        } else if (n === 10) {
+          inner = `<h2>Dúvidas frequentes</h2>`;
+        } else {
+          const cls = n === 4 ? 't-right' : 't-left';
+          inner = `<h2 class="${cls}" style="top:24vh">${id}</h2><p class="${cls}" style="top:calc(24vh + 9rem)">Texto de apoio do estado ${n}.</p>`;
+        }
+        const stage = STAGED.includes(n) ? `<div class="stage" data-stage="${n}" aria-hidden="true"></div>` : '';
+        return `<section id="${id}" data-state="${n}">${stage}${inner}</section>`;
+      }).join('');
+      document.getElementById('app').innerHTML = html;
+      // o palco dos estados 0 e 11 é o próprio símbolo do lockup
+      for (const n of [0, 11]) {
+        const g = document.querySelector(`#${LABELS[n]} .lockup__symbol-g`);
+        g.classList.add('lockup__symbol');
+        g.dataset.stage = String(n);
+      }
+
+      const scene = initScene({ onIntroEnd: () => {} });
+      let ticking = false;
+      const onScroll = () => {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(() => {
+          ticking = false;
+          scene.update(window.scrollY);
+        });
+      };
+      window.addEventListener('scroll', onScroll, { passive: true });
+      window.addEventListener('resize', () => { scene.measure(); onScroll(); });
+      scene.measure();
+
+      for (const b of document.querySelectorAll('[data-theme-btn]')) {
+        b.addEventListener('click', () => {
+          document.documentElement.dataset.theme = b.dataset.themeBtn;
+          document.dispatchEvent(new Event('creatix:themechange'));
+        });
+      }
+      document.getElementById('toggle-stages').addEventListener('click', () => document.body.classList.toggle('show-stages'));
+      window.__harness = { scene, labels: LABELS };
+    </script>
+  </body>
+</html>
