@@ -1,26 +1,26 @@
 /**
  * Explorador de temas (uso interno). Carregado só quando import.meta.env.DEV ou
- * VITE_THEME_EXPLORER === 'true'; em produção este módulo nem é emitido no bundle.
+ * VITE_THEME_EXPLORER === 'true'; em produção este módulo, themes.css e themes.ts nem entram no bundle.
  */
-import type { Experience } from '../three/Experience';
+import '../theme/themes.css';
 import { applyTheme } from '../theme/applyTheme';
 import { THEMES, type Theme } from '../theme/themes';
 
 const KEY = 'creatix-theme-explorer';
 
 const CSS = `
-.tx{position:fixed;left:1rem;bottom:1rem;z-index:90;font:500 .8rem/1 var(--font-body,system-ui)}
-.tx__btn{height:32px;padding:0 .8rem;border:1px solid rgba(255,255,255,.2);border-radius:3px;background:var(--c-surface);color:#f3f4f6;font:inherit;cursor:pointer}
-.tx__panel{position:absolute;left:0;bottom:calc(100% + .5rem);width:15.5rem;padding:.35rem;border:1px solid rgba(255,255,255,.2);border-radius:4px;background:var(--c-surface);display:grid;gap:.15rem}
+.tx{position:fixed;left:max(1rem,env(safe-area-inset-left));bottom:max(1rem,env(safe-area-inset-bottom));z-index:90;font:500 .8rem/1 system-ui,sans-serif}
+.tx__btn{height:36px;padding:0 .9rem;border:1px solid #fff6;border-radius:3px;background:#1b0d14;color:#fbe8ec;font:inherit;cursor:pointer}
+.tx__panel{position:absolute;left:0;bottom:calc(100% + .5rem);width:16.5rem;padding:.35rem;border:1px solid #fff6;border-radius:4px;background:#1b0d14;display:grid;gap:.15rem}
 .tx__panel[hidden]{display:none}
-.tx__row{display:flex;align-items:center;gap:.65rem;width:100%;padding:.55rem .6rem;border:0;border-radius:3px;background:transparent;color:#f3f4f6;font:inherit;text-align:left;cursor:pointer}
-.tx__row:hover{background:rgba(255,255,255,.08)}
-.tx__row[aria-pressed=true]{box-shadow:inset 2px 0 0 var(--c-accent)}
-.tx__sw{display:flex;flex:none;border:1px solid rgba(255,255,255,.3);border-radius:2px;overflow:hidden}
-.tx__sw i{width:11px;height:18px}
+.tx__row{display:flex;align-items:center;gap:.7rem;width:100%;min-height:40px;padding:.4rem .55rem;border:0;border-radius:3px;background:transparent;color:#fbe8ec;font:inherit;text-align:left;cursor:pointer}
+.tx__row:hover{background:#ffffff1a}
+.tx__row[aria-pressed=true]{box-shadow:inset 2px 0 0 #ff6fa8;background:#ffffff12}
+.tx__sw{display:flex;flex:none;border:1px solid #fff5;border-radius:2px;overflow:hidden}
+.tx__sw i{width:12px;height:20px}
 `;
 
-export function mountThemeExplorer(getExperience: () => Experience | null) {
+export function mountThemeExplorer() {
   if (document.querySelector('.tx')) return;
   const style = document.createElement('style');
   style.textContent = CSS;
@@ -39,14 +39,14 @@ export function mountThemeExplorer(getExperience: () => Experience | null) {
     b.type = 'button';
     b.className = 'tx__row';
     b.dataset.id = t.id;
-    b.innerHTML = `<span class="tx__sw"><i style="background:${t.tokens.base}"></i><i style="background:${t.tokens.surface}"></i><i style="background:${t.tokens.accent}"></i></span><span>${t.name}</span>`;
+    b.innerHTML = `<span class="tx__sw">${t.swatches.map((c) => `<i style="background:${c}"></i>`).join('')}</span><span>${t.name}</span>`;
     b.addEventListener('click', () => select(t));
     panel.append(b);
     return b;
   });
 
   function select(t: Theme) {
-    applyTheme(t, getExperience());
+    applyTheme(t);
     rows.forEach((r) => r.setAttribute('aria-pressed', String(r.dataset.id === t.id)));
     try {
       sessionStorage.setItem(KEY, t.id);

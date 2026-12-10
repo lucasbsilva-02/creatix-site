@@ -1,0 +1,163 @@
+/**
+ * Paletas 02-06 (GERADO por scripts/palette-check.mjs). Importado SOMENTE por src/dev/themeExplorer.ts:
+ * não existe no build de produção. A paleta 01 vive em :root (main.css).
+ */
+/* 02 · Light Dominant */
+html[data-theme='02'] {
+  --c-base: #FBE8EC;
+  --c-second: #7B234D;
+  --c-text: #481D30;
+  --c-heading: #7B234D;
+  --c-muted: #785261;
+  --c-line: #D5BCC3;
+  --c-surface: #EFD4DB;
+  --c-band-bg: #7B234D;
+  --c-band-text: #FAE9EF;
+  --c-band-muted: #E0B8C6;
+  --c-accent-a: #F04D4D;
+  --c-accent-b: #E6007E;
+  --c-accent-text: #B51664;
+  --c-accent-grad: linear-gradient(90deg, #F04D4D, #E6007E);
+  --c-btn-bg: linear-gradient(105deg, #F04D4D, #E6007E);
+  --c-btn-text: #0A0003;
+  --c-focus: #B51664;
+  --c-wordmark: #1F2937;
+  --scene-scheme: light;
+  --scene-object: #BA5C84;
+  --scene-object-2: #833156;
+  --scene-accent-a: #F04D4D;
+  --scene-accent-b: #E6007E;
+  --scene-key: #FFFBFA;
+  --scene-rim: #88365B;
+  --scene-fill: #E1A6A5;
+  --scene-dust: #C17D97;
+  color-scheme: light;
+}
+
+/* 03 · Coral Creative */
+html[data-theme='03'] {
+  --c-base: #FCE1D9;
+  --c-second: #D63F49;
+  --c-text: #4B1D1E;
+  --c-heading: #7A2428;
+  --c-muted: #774F4E;
+  --c-line: #D7B6B0;
+  --c-surface: #FAD2CA;
+  --c-band-bg: #9E0A25;
+  --c-band-text: #FCEAE9;
+  --c-band-muted: #F2C6C4;
+  --c-accent-a: #E6007E;
+  --c-accent-b: #E6007E;
+  --c-accent-text: #B61664;
+  --c-accent-grad: #E6007E;
+  --c-btn-bg: #E6007E;
+  --c-btn-text: #0A0003;
+  --c-focus: #B61664;
+  --c-wordmark: #1F2937;
+  --scene-scheme: light;
+  --scene-object: #C6595A;
+  --scene-object-2: #883134;
+  --scene-accent-a: #E6007E;
+  --scene-accent-b: #E6007E;
+  --scene-key: #FFFBFA;
+  --scene-rim: #CB6D6C;
+  --scene-fill: #E1A6A5;
+  --scene-dust: #C07977;
+  color-scheme: light;
+}
+
+/* 04 · Magenta Creative */
+html[data-theme='04'] {
+  --c-base: #F6DCE9;
+  --c-second: #A51B60;
+  --c-text: #481C2E;
+  --c-heading: #A51B60;
+  --c-muted: #734C5A;
+  --c-line: #D2B2C0;
+  --c-surface: #F0CADA;
+  --c-band-bg: #990656;
+  --c-band-text: #FBE9EF;
+  --c-band-muted: #EFC5D3;
+  --c-accent-a: #F04D4D;
+  --c-accent-b: #F04D4D;
+  --c-accent-text: #B8011E;
+  --c-accent-grad: #F04D4D;
+  --c-btn-bg: #F04D4D;
+  --c-btn-text: #311817;
+  --c-focus: #B8011E;
+  --c-wordmark: #1F2937;
+  --scene-scheme: light;
+  --scene-object: #BF5882;
+  --scene-object-2: #833054;
+  --scene-accent-a: #F04D4D;
+  --scene-accent-b: #F04D4D;
+  --scene-key: #FFFBFA;
+  --scene-rim: #A14B6E;
+  --scene-fill: #E1A6A5;
+  --scene-dust: #B8758D;
+  color-scheme: light;
+}
+
+/* 05 · Berry Contrast */
+html[data-theme='05'] {
+  --c-base: #42152F;
+  --c-second: #E9A9BF;
+  --c-text: #F8D2DE;
+  --c-heading: #E9A9BF;
+  --c-muted: #B6909C;
+  --c-line: #64374E;
+  --c-surface: #4F233B;
+  --c-band-bg: #E9A9BF;
+  --c-band-text: #270B16;
+  --c-band-muted: #573642;
+  --c-accent-a: #F04D4D;
+  --c-accent-b: #E6007E;
+  --c-accent-text: #FB6E69;
+  --c-accent-grad: linear-gradient(90deg, #F04D4D, #E6007E);
+  --c-btn-bg: linear-gradient(105deg, #F04D4D, #E6007E);
+  --c-btn-text: #0A0003;
+  --c-focus: #FB6E69;
+  --c-wordmark: #F3F4F6;
+  --scene-scheme: dark;
+  --scene-object: #A07081;
+  --scene-object-2: #6C4553;
+  --scene-accent-a: #F04D4D;
+  --scene-accent-b: #E6007E;
+  --scene-key: #FEEEE8;
+  --scene-rim: #FFC5D8;
+  --scene-fill: #8B4F54;
+  --scene-dust: #E0B7C5;
+  color-scheme: dark;
+}
+
+/* 06 · Soft Gradient */
+html[data-theme='06'] {
+  --c-base: #F8E4EA;
+  --c-second: #EBA0A0;
+  --c-text: #4B1D1F;
+  --c-heading: #7B242C;
+  --c-muted: #795050;
+  --c-line: #D4B9BD;
+  --c-surface: #F6D5D9;
+  --c-band-bg: #EBA0A0;
+  --c-band-text: #290B0D;
+  --c-band-muted: #543132;
+  --c-accent-a: #E6007E;
+  --c-accent-b: #E6007E;
+  --c-accent-text: #BD0066;
+  --c-accent-grad: #E6007E;
+  --c-btn-bg: #E6007E;
+  --c-btn-text: #0A0003;
+  --c-focus: #BD0066;
+  --c-wordmark: #1F2937;
+  --scene-scheme: light;
+  --scene-object: #AF6A6B;
+  --scene-object-2: #7D3C3E;
+  --scene-accent-a: #E6007E;
+  --scene-accent-b: #E6007E;
+  --scene-key: #FFFBFA;
+  --scene-rim: #D78E8E;
+  --scene-fill: #E1A6A5;
+  --scene-dust: #C27A7B;
+  color-scheme: light;
+}

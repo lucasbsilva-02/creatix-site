@@ -7,7 +7,7 @@ import './styles/main.css';
 
 import { CONTACT } from './config/site';
 import { PROJECTS } from './content/projects';
-import { initScene } from './sceneBridge';
+import { initScene, type SceneBridge } from './sceneBridge';
 
 const root = document.documentElement;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -22,6 +22,7 @@ const chapterSections = $$<HTMLElement>('[data-chapter-section]');
 const topbar = $<HTMLElement>('[data-topbar]');
 const steps = $$<HTMLElement>('[data-step]');
 const processSection = $<HTMLElement>('#processo');
+const bandSection = $<HTMLElement>('#duvidas');
 
 function currentChapter(): string {
   const mid = window.innerHeight * 0.5;
@@ -59,6 +60,15 @@ function activeStep(): number {
   return best;
 }
 
+/** O cabeçalho usa as cores da faixa invertida (FAQ) enquanto está sobre ela. */
+function updateBandState() {
+  if (!topbar || !bandSection) return;
+  const r = bandSection.getBoundingClientRect();
+  const probe = topbar.offsetHeight / 2;
+  const over = r.top <= probe && r.bottom >= probe && !root.classList.contains('menu-open');
+  topbar.classList.toggle('on-band', over);
+}
+
 let lastChapter = '';
 let lastStep = -2;
 let ticking = false;
@@ -70,6 +80,7 @@ function onScroll() {
     ticking = false;
     const y = window.scrollY;
     topbar?.classList.toggle('is-scrolled', y > window.innerHeight * 0.8);
+    updateBandState();
 
     scene.update(y);
 
@@ -110,20 +121,51 @@ function setupReveals() {
 function setupMenu() {
   const btn = $<HTMLButtonElement>('[data-menu-toggle]');
   const nav = $<HTMLElement>('#topnav');
-  if (!btn || !nav) return;
-  const set = (open: boolean) => {
+  const header = topbar;
+  if (!btn || !nav || !header) return;
+  const mobileMQ = window.matchMedia('(max-width: 860px)');
+
+  const set = (open: boolean, restoreFocus = false) => {
     btn.setAttribute('aria-expanded', String(open));
     nav.classList.toggle('is-open', open);
     root.classList.toggle('menu-open', open);
     btn.querySelector('.sr-only')!.textContent = open ? 'Fechar menu' : 'Abrir menu';
+    // fora da folha, os links não entram na ordem de tabulação no mobile
+    nav.toggleAttribute('inert', mobileMQ.matches && !open);
+    if (open) nav.querySelector<HTMLElement>('a')?.focus({ preventScroll: true });
+    else if (restoreFocus) btn.focus({ preventScroll: true });
+    updateBandState();
   };
-  btn.addEventListener('click', () => set(btn.getAttribute('aria-expanded') !== 'true'));
+  const isOpen = () => btn.getAttribute('aria-expanded') === 'true';
+
+  btn.addEventListener('click', () => set(!isOpen()));
   nav.addEventListener('click', (e) => {
     if ((e.target as HTMLElement).closest('a')) set(false);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') set(false);
+    if (!isOpen()) return;
+    if (e.key === 'Escape') {
+      set(false, true);
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    // foco preso na folha: brand, links, Contato, botão de menu
+    const items = $$<HTMLElement>('a[href], button', header).filter((el) => el.offsetParent !== null || el === btn || nav.contains(el));
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && active === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
   });
+  const onMQ = () => set(false);
+  mobileMQ.addEventListener('change', onMQ);
+  set(false);
 }
 
 /* ------------------------------------------------------------------ contact */
@@ -262,11 +304,7 @@ function renderProjects() {
   const host = $<HTMLElement>('[data-projects]');
   if (!host) return;
   if (!PROJECTS.length) {
-    host.innerHTML = `
-      <div class="projects-empty">
-        <p>Os primeiros projetos serão publicados aqui em breve.</p>
-        <a href="#contato">Fale com a Creatix</a>
-      </div>`;
+    host.innerHTML = `<p class="projects-note">Os primeiros produtos e projetos serão apresentados aqui assim que forem publicados.</p>`;
     return;
   }
   host.innerHTML = `<ul class="project-list">${PROJECTS.map(
@@ -282,18 +320,55 @@ function renderProjects() {
 
 /* ------------------------------------------------------------------ boot */
 
-const scene = initScene({ onIntroEnd: mountThemeExplorer });
+// Ferramentas de desenvolvimento (somem do build de produção): ?stages contorna os palcos, ?noscene não carrega a cena 3D.
+const DEV_TOOLS = import.meta.env.DEV || import.meta.env.VITE_THEME_EXPLORER === 'true';
+const params = new URLSearchParams(window.location.search);
+if (DEV_TOOLS && params.has('stages')) root.classList.add('dbg-stages');
+
+function createScene(): SceneBridge {
+  if (DEV_TOOLS && params.has('noscene')) {
+    root.classList.add('no-webgl');
+    root.classList.remove('intro');
+    mountThemeExplorer();
+    return { update() {}, setHighlight() {}, measure() {}, getExperience: () => null };
+  }
+  return initScene({ onIntroEnd: mountThemeExplorer });
+}
 
 function mountThemeExplorer() {
   // Substituído estaticamente no build: em produção a condição é `false` e o import dinâmico é removido.
   if (import.meta.env.DEV || import.meta.env.VITE_THEME_EXPLORER === 'true') {
-    import('./dev/themeExplorer').then((m) => m.mountThemeExplorer(() => scene.getExperience()));
+    import('./dev/themeExplorer').then((m) => m.mountThemeExplorer());
   }
 }
 
+/** O link "Pular para o conteúdo" funciona também durante a abertura: espera a interface liberar e então foca o conteúdo. */
+function setupSkipLink() {
+  const link = $<HTMLAnchorElement>('.skip');
+  const main = $<HTMLElement>('#conteudo');
+  if (!link || !main) return;
+  main.setAttribute('tabindex', '-1');
+  link.addEventListener('click', (e) => {
+    e.preventDefault();
+    const go = () => {
+      main.focus({ preventScroll: true });
+      main.scrollIntoView({ behavior: 'auto', block: 'start' });
+    };
+    if (!root.classList.contains('intro')) return go();
+    const started = performance.now();
+    const wait = () => {
+      if (!root.classList.contains('intro') || performance.now() - started > 16000) return go();
+      requestAnimationFrame(wait);
+    };
+    wait();
+  });
+}
+
+const scene = createScene();
 
 setupReveals();
 setupMenu();
+setupSkipLink();
 setupContact();
 renderProjects();
 const year = $<HTMLElement>('[data-year]');

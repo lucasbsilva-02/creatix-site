@@ -1,6 +1,6 @@
 # Creatix: landing page
 
-Landing page imersiva da Creatix. A logo é reconstruída como geometria 3D real e conduz toda a navegação: uma faixa atravessa a tela e se torna o símbolo, ganha volume, se fragmenta em partículas que formam cada área de atuação e se recompõe no encerramento.
+Landing page imersiva da Creatix. O símbolo oficial conduz a navegação: a abertura o desenha, ele ganha volume, vira poeira que forma cada área de atuação e se recompõe no encerramento. Sem WebGL, a página é completa com o lockup SVG oficial.
 
 ## Stack
 - **Vite + TypeScript** (sem framework de UI)
@@ -20,26 +20,38 @@ npm run preview   # serve o build
 ## Estrutura
 | Arquivo | Função |
 |---|---|
-| `src/three/logoPath.ts` | Linha central do símbolo, reconstruída do manual de marca (IoU 0,956 com a máscara original) |
-| `src/three/ribbon.ts` | Malha de fita com seção retangular + shader (desenho, dissolução, iluminação) |
-| `src/three/formations.ts` | Amostragem de partículas na superfície da logo e as 9 formações |
-| `src/three/particles.ts` | Partículas na GPU: formações numa textura float, interpolação no vertex shader |
-| `src/three/scrollState.ts` | Scroll → estado narrativo contínuo (0–10), poses (x, y, z, rotação, escala) e parâmetros por estado |
-| `src/three/lighting.ts` | Modelo de luz (principal, contorno, preenchimento) compartilhado por logo e partículas; cena padrão (tema 01) |
-| `src/three/Experience.ts` | Renderer, intro da faixa, qualidade adaptativa, pausa em aba oculta |
-| `src/main.ts` | UI: intro, navegação, etapas, CTAs, formulário, carregamento do 3D |
-| `src/config/site.ts` | **Canais de contato (preencher antes de publicar)** |
+| `index.html` | 12 seções (`data-state` 0–11), palcos `[data-stage]`, lockups SVG oficiais e FAQ. Os trechos entre `<!--@lockup …-->`, `<!--@faq-->` e `<!--@jsonld-->` são **gerados** (ver abaixo) |
+| `src/styles/main.css` | Layout, tipografia e mobile. A paleta 01 (produção) vive no bloco `@palette:01` |
+| `src/theme/themes.css` | Paletas 02–06 (só o explorador importa) |
+| `src/main.ts` | Navegação, etapa ativa do processo, menu mobile (folha cheia), formulário, projetos |
+| `src/content/faq.ts` | Texto do FAQ (fonte única do acordeão e do JSON-LD) |
 | `src/content/projects.ts` | **Projetos reais a exibir (vazio por padrão)** |
+| `src/config/site.ts` | **Canais de contato (preencher antes de publicar)** |
+| `src/brand/logo.ts` | Vetor oficial da marca (não editar à mão) |
+| `src/three/**`, `src/sceneBridge.ts` | Cena 3D (outra trilha) |
+
+### Scripts de apoio
+```bash
+# regrava lockups, FAQ e JSON-LD no index.html a partir de src/brand/logo.ts e src/content/faq.ts
+node --experimental-strip-types scripts/build-static.mjs
+
+# deriva as paletas em OKLCH, regrava main.css (@palette:01), themes.css, themes.ts e docs/palette-report.md
+node scripts/palette-check.mjs --write
+node scripts/palette-check.mjs          # só o resumo de contraste (sai com erro se algum par ficar abaixo da meta)
+```
+
+### Ferramentas de layout (só dev/preview)
+`?stages` contorna os palcos da cena; `?noscene` não carrega o 3D (a página fica completa, com os palcos vazios).
 
 ## Antes de publicar
 1. Preencha `CONTACT.email` (e, se houver, WhatsApp/Instagram/LinkedIn) em `src/config/site.ts`. Sem e-mail, o botão de envio fica desabilitado, para nunca simular um envio.
-2. Adicione projetos reais em `src/content/projects.ts` (ex.: Athena, com estágio real).
+2. Adicione projetos reais em `src/content/projects.ts`.
 3. Opcional: substitua o `mailto:` por um endpoint de formulário (Formspree, API própria etc.).
 
 ## Explorador de temas (uso interno)
-Ferramenta privada para comparar 4 paletas (01 Creatix Original, 02 Obsidiana, 03 Deep Plum, 04 Light Contrast). A logo mantém sempre o gradiente coral → magenta.
+Ferramenta privada para comparar as 6 paletas 60/30/10 do `docs/PLAN-v3.md` (01 Dark Dominant é a de produção). A logo mantém sempre o gradiente coral → magenta do manual.
 
-- Ativado automaticamente em `npm run dev` (botão "Explorar temas" no canto inferior esquerdo, depois da intro).
-- Para um deploy de preview, defina `VITE_THEME_EXPLORER=true` **somente** no ambiente "Preview" da Vercel, com a Deployment Protection (Vercel Authentication) ligada nos previews, para que só membros autenticados do time abram a página.
-- **Nunca** defina a variável em Produção. O build de produção não contém o explorador nem as paletas alternativas: a condição é substituída em tempo de build e o módulo `src/dev/themeExplorer.ts` (que é o único a importar `src/theme/themes.ts`) nem é emitido. Verificação: `grep -r "Explorar temas\|Obsidiana\|Deep Plum" dist/` deve retornar vazio.
-- O tema escolhido fica apenas em `sessionStorage`.
+- Ativado automaticamente em `npm run dev` (botão "Explorar temas" no canto inferior esquerdo, depois da abertura).
+- Para um deploy de preview, defina `VITE_THEME_EXPLORER=true` **somente** no ambiente "Preview" da Vercel, com a Deployment Protection (Vercel Authentication) ligada nos previews.
+- **Nunca** defina a variável em Produção. O build de produção não contém o explorador nem as paletas 02–06: a condição é substituída em tempo de build e `src/dev/themeExplorer.ts` (único a importar `themes.css` e `themes.ts`) nem é emitido. Verificação: `grep -r "Explorar temas\|Light Dominant\|Soft Gradient\|data-theme" dist/` deve retornar vazio.
+- O tema escolhido fica apenas em `sessionStorage`. O relatório de contraste das 6 paletas está em `docs/palette-report.md`.
