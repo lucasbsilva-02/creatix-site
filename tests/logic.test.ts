@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildCenterline, crossingParams, LOGO_WIDTH } from '../src/three/logoPath';
 import { buildFormations, FORMATION_COUNT, STATE_FORMATION } from '../src/three/formations';
-import { poseAt, sceneParams, stateFromScroll, STATE_COUNT } from '../src/three/scrollState';
+import { logoShade, poseAt, sceneParams, stateFromScroll, STATE_COUNT, textOverlap } from '../src/three/scrollState';
 
 describe('logo centerline', () => {
   const c = buildCenterline(400);
@@ -60,8 +60,28 @@ describe('scroll state', () => {
     expect(sceneParams(10).dissolve).toBe(0);
     expect(STATE_FORMATION[0]).toBe(STATE_FORMATION[10]);
   });
-  it('moves the logo to the right on desktop and keeps it centred on mobile', () => {
-    expect(poseAt(1, false).x).toBeGreaterThan(0.15);
-    expect(poseAt(1, true).x).toBe(0);
+  it('varies the desktop composition across states and keeps mobile centred', () => {
+    const xs = Array.from({ length: STATE_COUNT }, (_, i) => poseAt(i, false).x);
+    expect(new Set(xs.map((x) => x.toFixed(2))).size).toBeGreaterThan(4); // centro, direita, esquerda...
+    expect(Math.min(...xs)).toBeLessThan(-0.15); // landing: objeto à esquerda
+    expect(Math.max(...xs)).toBeGreaterThan(0.15); // software: objeto à direita
+    for (let i = 0; i < STATE_COUNT; i++) expect(poseAt(i, true).x).toBe(0);
+  });
+  it('pushes the object back behind text and forward for the product', () => {
+    expect(poseAt(1, false).z).toBeLessThan(-2);
+    expect(poseAt(6, false).z).toBeGreaterThan(2);
+    expect(poseAt(8, false).z).toBeLessThan(-1);
+  });
+  it('dims the logo and particles only where text sits over them', () => {
+    expect(logoShade(1)).toBeLessThan(0.7);
+    expect(logoShade(0)).toBe(1);
+    expect(textOverlap(2)).toBeLessThan(0.7);
+    expect(textOverlap(4)).toBeLessThan(0.7);
+    expect(textOverlap(8)).toBeLessThan(0.5);
+    expect(textOverlap(3)).toBeCloseTo(1, 1);
+  });
+  it('gives the logo volume already in the hero', () => {
+    expect(sceneParams(0).depth).toBeGreaterThan(0.7);
+    expect(sceneParams(1).depth).toBeCloseTo(1, 5);
   });
 });

@@ -299,11 +299,11 @@ export function buildFormations(count: number, seed = 7): FormationSet {
     }
   }
 
-  // F6 — process: ascending line with five growing nodes (brand "progresso constante").
+  // F6 — process: gently ascending, near-horizontal line (spans the viewport width) with five growing nodes (brand "progresso constante").
   const processNodes: V3[] = [];
   {
-    const a: V3 = [-1.45, -1.15, 0];
-    const b: V3 = [1.45, 1.15, 0];
+    const a: V3 = [-1.55, -0.32, 0];
+    const b: V3 = [1.55, 0.32, 0];
     const curve = (t: number): V3 => {
       const p = lerp3(a, b, t);
       return [p[0], p[1] + Math.sin(t * Math.PI * 2) * 0.12, Math.sin(t * Math.PI) * 0.35];

@@ -18,7 +18,7 @@
     <meta property="og:locale" content="pt_BR" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script>
-      document.documentElement.classList.add('js');
+      document.documentElement.classList.add('js', 'intro');
     </script>
   </head>
   <body>
@@ -26,7 +26,6 @@
 
     <!-- Persistent 3D layer -->
     <canvas id="scene" aria-hidden="true"></canvas>
-    <div class="backdrop" aria-hidden="true"></div>
 
     <!-- Static logo: shown when WebGL is unavailable -->
     <div class="logo-fallback" aria-hidden="true">
@@ -69,313 +68,217 @@
         <span class="brand__word">creatix</span>
       </a>
       <nav class="topnav" aria-label="Seções" id="topnav">
-        <a href="#proposito">Propósito</a>
-        <a href="#servicos">Serviços</a>
-        <a href="#processo">Processo</a>
-        <a href="#modelos">Modelos</a>
+        <a href="#servicos">O que fazemos</a>
+        <a href="#processo">Como trabalhamos</a>
+        <a href="#modelos">Parcerias</a>
         <a href="#projetos">Projetos</a>
-        <a class="topnav__cta" href="#contato">Fale com a Creatix</a>
+        <a class="topnav__sheet-cta" href="#contato">Fale com a Creatix</a>
       </nav>
+      <a class="topbar__cta" href="#contato"><span class="cta-long">Fale com a Creatix</span><span class="cta-short">Contato</span></a>
       <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="topnav" data-menu-toggle>
         <span class="sr-only">Abrir menu</span>
         <span aria-hidden="true"></span>
       </button>
-      <div class="topbar__progress" aria-hidden="true"><span data-progress-bar></span></div>
     </header>
 
-    <nav class="chapters" aria-label="Progresso da página">
-      <ol>
-        <li><a href="#inicio" data-chapter="inicio"><span>Início</span></a></li>
-        <li><a href="#proposito" data-chapter="proposito"><span>Propósito</span></a></li>
-        <li><a href="#servicos" data-chapter="servicos"><span>Serviços</span></a></li>
-        <li><a href="#processo" data-chapter="processo"><span>Processo</span></a></li>
-        <li><a href="#modelos" data-chapter="modelos"><span>Modelos</span></a></li>
-        <li><a href="#projetos" data-chapter="projetos"><span>Projetos</span></a></li>
-        <li><a href="#contato" data-chapter="contato"><span>Contato</span></a></li>
-      </ol>
-    </nav>
-
     <main id="conteudo">
-      <!-- CENA 1 — ABERTURA -->
+      <!-- 0 · ABERTURA -->
       <section class="scene scene--hero" id="inicio" data-state="0" data-chapter-section="inicio">
         <div class="hero">
-          <h1 class="hero__title reveal">
-            <span>Ideias em movimento.</span>
-            <span class="hero__title-accent">Tecnologia em transformação.</span>
+          <h1 class="hero__title">
+            <span class="line reveal" style="--d: 0ms">Ideias em movimento.</span>
+            <span class="line line--accent reveal" style="--d: 80ms">Tecnologia em transformação.</span>
           </h1>
-          <p class="hero__lead reveal">
-            Desenvolvemos software, inteligência artificial e soluções digitais para transformar desafios em
-            oportunidades.
+          <p class="lead hero__lead reveal" style="--d: 240ms">
+            Software, inteligência artificial e produtos digitais para negócios.
           </p>
         </div>
-        <a class="scroll-cue" href="#proposito">
-          <span>Scroll para descobrir</span>
-          <i aria-hidden="true"></i>
-        </a>
+        <span class="scroll-line" aria-hidden="true"></span>
       </section>
 
-      <!-- CENA 2 — A LOGO GANHA VIDA -->
-      <section class="scene" id="proposito" data-state="1" data-chapter-section="proposito">
+      <!-- 1 · PROPÓSITO -->
+      <section class="scene scene--center" id="proposito" data-state="1" data-chapter-section="proposito">
+        <div class="col col--center">
+          <h2 class="title reveal">Desenvolvemos software e produtos digitais para negócios.</h2>
+          <p class="lead reveal">
+            Da automação de processos à criação de novas plataformas, transformamos necessidades em soluções.
+          </p>
+        </div>
+      </section>
+
+      <!-- 2 · O QUE FAZEMOS -->
+      <section class="scene scene--statement" id="servicos" data-state="2" data-chapter-section="servicos">
+        <h2 class="sr-only">O que fazemos</h2>
+        <ul class="statement reveal">
+          <li><a href="#software">Software.</a></li>
+          <li><a href="#ia">Inteligência artificial.</a></li>
+          <li><a href="#landing-pages">Experiências digitais.</a></li>
+          <li><a href="#produtos">Produtos.</a></li>
+        </ul>
+      </section>
+
+      <!-- 3 · SOFTWARE -->
+      <section class="scene scene--bottom-left" id="software" data-state="3" data-chapter-section="servicos">
         <div class="col">
-          <p class="eyebrow reveal">Quem somos</p>
-          <h2 class="title reveal">
-            Tecnologia com propósito.<br />
-            <span class="grad">Desenvolvimento com visão de negócio.</span>
+          <h2 class="title reveal">Sistemas sob medida para a <span class="accent">sua operação.</span></h2>
+          <p class="lead reveal">
+            Plataformas web, aplicações internas e ferramentas que organizam processos e removem retrabalho.
+          </p>
+        </div>
+      </section>
+
+      <!-- 4 · IA -->
+      <section class="scene scene--right" id="ia" data-state="4" data-chapter-section="servicos">
+        <div class="col col--right">
+          <h2 class="title reveal">IA e automação aplicadas ao <span class="accent">dia a dia.</span></h2>
+          <p class="lead reveal">
+            Agentes, integrações e fluxos automáticos para que a equipe gaste tempo no que exige pessoas.
+          </p>
+        </div>
+      </section>
+
+      <!-- 5 · LANDING PAGES -->
+      <section class="scene scene--right-top" id="landing-pages" data-state="5" data-chapter-section="servicos">
+        <div class="col">
+          <h2 class="title reveal">Páginas que explicam e <span class="accent">convertem.</span></h2>
+          <p class="lead reveal">
+            Landing pages e sites institucionais com estratégia, design e tecnologia no mesmo lugar.
+          </p>
+        </div>
+      </section>
+
+      <!-- 6 · PRODUTOS -->
+      <section class="scene scene--top-left" id="produtos" data-state="6" data-chapter-section="servicos">
+        <div class="col">
+          <h2 class="title reveal">Da ideia ao <span class="accent">produto.</span></h2>
+          <p class="lead reveal">
+            MVPs, plataformas SaaS e produtos digitais estruturados para crescer.
+          </p>
+        </div>
+      </section>
+
+      <!-- 7 · PROCESSO -->
+      <section class="scene scene--process" id="processo" data-state="7" data-chapter-section="processo">
+        <div class="process">
+          <h2 class="title title--center reveal">
+            Não começamos pelo código.<br />
+            <span class="accent">Começamos pelo problema.</span>
           </h2>
-          <p class="lead reveal">
-            A Creatix conecta estratégia, criatividade e tecnologia para desenvolver soluções digitais que resolvem
-            problemas reais e criam novas oportunidades.
-          </p>
-        </div>
-      </section>
-
-      <!-- CENA 3 — FRAGMENTAÇÃO -->
-      <section class="scene" id="servicos" data-state="2" data-chapter-section="servicos">
-        <div class="col">
-          <p class="eyebrow reveal">O que fazemos</p>
-          <h2 class="title reveal">Quatro frentes de atuação.</h2>
-          <p class="lead reveal">
-            Software, inteligência artificial, experiências digitais e produtos. São áreas diferentes, conectadas
-            pela mesma forma de trabalhar: entender o contexto, estruturar a solução e entregar algo que funcione na
-            operação real.
-          </p>
-          <ol class="service-index reveal" aria-label="Frentes de atuação">
-            <li><a href="#software">01 Desenvolvimento de software</a></li>
-            <li><a href="#ia">02 Inteligência artificial e automação</a></li>
-            <li><a href="#landing-pages">03 Landing pages e experiências digitais</a></li>
-            <li><a href="#produtos">04 Produtos digitais</a></li>
-          </ol>
-        </div>
-      </section>
-
-      <!-- CENA 4 — O QUE FAZEMOS -->
-      <section class="scene service" id="software" data-state="3" data-chapter-section="servicos">
-        <div class="col">
-          <p class="eyebrow reveal"><b>01</b> / 04 · Desenvolvimento de software</p>
-          <h3 class="title title--service reveal">Transformamos necessidades em soluções digitais.</h3>
-          <p class="lead reveal">
-            Desenvolvemos sistemas, plataformas e aplicações personalizadas para resolver desafios operacionais,
-            estruturar processos e criar novas possibilidades para empresas.
-          </p>
-          <ul class="examples reveal" aria-label="Exemplos">
-            <li>Sistemas web</li>
-            <li>Plataformas personalizadas</li>
-            <li>Aplicações empresariais</li>
-            <li>Ferramentas digitais</li>
-          </ul>
-        </div>
-      </section>
-
-      <section class="scene service" id="ia" data-state="4" data-chapter-section="servicos">
-        <div class="col">
-          <p class="eyebrow reveal"><b>02</b> / 04 · Inteligência artificial e automação</p>
-          <h3 class="title title--service reveal">Inteligência que trabalha a favor do negócio.</h3>
-          <p class="lead reveal">
-            Aplicamos inteligência artificial e automação para otimizar operações, conectar processos e ampliar a
-            capacidade das empresas.
-          </p>
-          <ul class="examples reveal" aria-label="Exemplos">
-            <li>Agentes inteligentes</li>
-            <li>Automação de processos</li>
-            <li>Integrações</li>
-            <li>Aplicações de IA</li>
-            <li>Fluxos inteligentes</li>
-          </ul>
-        </div>
-      </section>
-
-      <section class="scene service" id="landing-pages" data-state="5" data-chapter-section="servicos">
-        <div class="col">
-          <p class="eyebrow reveal"><b>03</b> / 04 · Landing pages e experiências digitais</p>
-          <h3 class="title title--service reveal">Experiências digitais que geram oportunidades.</h3>
-          <p class="lead reveal">
-            Desenvolvemos landing pages e sites institucionais que unem estratégia, design e tecnologia para
-            apresentar marcas, comunicar propostas de valor e transformar visitantes em oportunidades comerciais.
-          </p>
-          <ul class="examples reveal" aria-label="Exemplos">
-            <li>Landing pages comerciais</li>
-            <li>Sites institucionais</li>
-            <li>Páginas de conversão</li>
-            <li>Experiências web interativas</li>
-          </ul>
-        </div>
-      </section>
-
-      <section class="scene service" id="produtos" data-state="6" data-chapter-section="servicos">
-        <div class="col">
-          <p class="eyebrow reveal"><b>04</b> / 04 · Produtos digitais</p>
-          <h3 class="title title--service reveal">Da ideia ao produto.</h3>
-          <p class="lead reveal">
-            Participamos da construção de produtos digitais, conectando planejamento, desenvolvimento tecnológico e
-            visão comercial para transformar oportunidades em negócios.
-          </p>
-          <ul class="examples reveal" aria-label="Exemplos">
-            <li>Desenvolvimento de MVPs</li>
-            <li>Estruturação de plataformas</li>
-            <li>Produtos SaaS</li>
-            <li>Soluções digitais escaláveis</li>
-          </ul>
-        </div>
-      </section>
-
-      <!-- CENA 5 — COMO FAZEMOS -->
-      <section class="scene scene--tall" id="processo" data-state="7" data-chapter-section="processo">
-        <div class="col">
-          <p class="eyebrow reveal">Como fazemos</p>
-          <h2 class="title reveal">Não começamos pelo código. <span class="grad">Começamos pelo problema.</span></h2>
-          <p class="lead reveal">
-            Cada projeto começa com o entendimento de uma necessidade. A partir dela, estruturamos uma solução que
-            conecta viabilidade, tecnologia e objetivos de negócio.
-          </p>
-          <ol class="steps" data-steps>
-            <li class="step reveal" data-step="0">
+          <ol class="steps reveal" data-steps>
+            <li class="step" data-step="0">
               <span class="step__n">01</span>
-              <div>
-                <h3>Diagnóstico</h3>
-                <p>Entendemos o cenário, identificamos necessidades e encontramos oportunidades.</p>
-              </div>
+              <h3>Diagnóstico</h3>
+              <p>Entender o cenário e o problema real.</p>
             </li>
-            <li class="step reveal" data-step="1">
+            <li class="step" data-step="1">
               <span class="step__n">02</span>
-              <div>
-                <h3>Planejamento</h3>
-                <p>Definimos escopo, funcionalidades, arquitetura e estratégia de desenvolvimento.</p>
-              </div>
+              <h3>Planejamento</h3>
+              <p>Escopo, arquitetura e prioridades.</p>
             </li>
-            <li class="step reveal" data-step="2">
+            <li class="step" data-step="2">
               <span class="step__n">03</span>
-              <div>
-                <h3>Desenvolvimento</h3>
-                <p>Transformamos o planejamento em uma solução funcional, validando cada etapa.</p>
-              </div>
+              <h3>Desenvolvimento</h3>
+              <p>Entregas em etapas, validadas.</p>
             </li>
-            <li class="step reveal" data-step="3">
+            <li class="step" data-step="3">
               <span class="step__n">04</span>
-              <div>
-                <h3>Implementação</h3>
-                <p>Colocamos a solução em operação e acompanhamos sua integração ao contexto do cliente.</p>
-              </div>
+              <h3>Implementação</h3>
+              <p>Solução em operação, integrada.</p>
             </li>
-            <li class="step reveal" data-step="4">
+            <li class="step" data-step="4">
               <span class="step__n">05</span>
-              <div>
-                <h3>Evolução</h3>
-                <p>Analisamos oportunidades de melhoria e planejamos os próximos passos.</p>
-              </div>
+              <h3>Evolução</h3>
+              <p>Medir, ajustar e seguir.</p>
             </li>
           </ol>
         </div>
       </section>
 
-      <!-- CENA 6 — MODELOS DE TRABALHO -->
-      <section class="scene scene--tall" id="modelos" data-state="8" data-chapter-section="modelos">
-        <div class="col col--wide">
-          <div class="col">
-            <p class="eyebrow reveal">Modelos de trabalho</p>
-            <h2 class="title reveal">Não existe uma única maneira de tirar uma ideia do papel.</h2>
-            <p class="lead reveal">
-              Cada projeto possui necessidades, objetivos e oportunidades diferentes. Por isso, trabalhamos com
-              modelos distintos de desenvolvimento.
-            </p>
+      <!-- 8 · DUAS FORMAS DE TRABALHAR -->
+      <section class="scene scene--paths" id="modelos" data-state="8" data-chapter-section="modelos">
+        <h2 class="title title--center reveal">Duas formas de trabalhar com a Creatix.</h2>
+        <div class="paths reveal">
+          <div class="path">
+            <h3 class="title-h3">Desenvolvimento sob demanda</h3>
+            <p class="path__line">Você traz o desafio. Nós estruturamos e desenvolvemos a solução.</p>
+            <button class="btn btn--ghost" type="button" data-intent="projeto">Quero desenvolver um projeto</button>
           </div>
-          <div class="models">
-            <article class="model reveal">
-              <p class="model__tag">Modelo 01 · Desenvolvimento sob demanda</p>
-              <h3>Você apresenta o desafio. Nós desenvolvemos a solução.</h3>
-              <p>
-                Para empresas e empreendedores que precisam de uma solução tecnológica personalizada, a Creatix
-                estrutura e desenvolve o projeto de acordo com as necessidades identificadas.
-              </p>
-              <button class="btn btn--ghost" type="button" data-intent="projeto">Quero desenvolver um projeto</button>
-            </article>
-            <article class="model model--partner reveal">
-              <p class="model__tag">Modelo 02 · Parceria de desenvolvimento</p>
-              <h3>Você traz a oportunidade. Construímos o negócio juntos.</h3>
-              <p>
-                Possui uma ideia ou oportunidade com potencial comercial, mas precisa de estrutura tecnológica para
-                transformá-la em produto?
-              </p>
-              <p>
-                A Creatix também trabalha com parcerias de desenvolvimento, participando da estruturação e construção
-                de soluções digitais que podem ser comercializadas em conjunto.
-              </p>
-              <ol class="partner-flow" aria-label="Como funciona a parceria">
+          <div class="path path--partner">
+            <h3 class="title-h3">Parceria de desenvolvimento</h3>
+            <p class="path__line">Você traz a oportunidade. Construímos o produto juntos, com regras claras.</p>
+            <details class="disclosure">
+              <summary>Como funciona a parceria</summary>
+              <ol class="partner-flow">
                 <li>Você apresenta uma oportunidade, ideia ou necessidade de negócio.</li>
                 <li>A Creatix participa da estruturação e do desenvolvimento tecnológico.</li>
                 <li>As partes definem juntas o modelo de colaboração.</li>
                 <li>O produto é desenvolvido com potencial de comercialização.</li>
                 <li>A Creatix participa da estratégia de comercialização, conforme os termos acordados.</li>
               </ol>
-              <p class="model__note">
+              <p class="path__note">
                 Não é desenvolvimento gratuito nem oferta de investimento. Responsabilidades, participação e condições
                 comerciais são definidas individualmente para cada parceria.
               </p>
-              <button class="btn btn--primary" type="button" data-intent="parceria">Quero apresentar uma ideia</button>
-            </article>
+            </details>
+            <button class="btn btn--primary" type="button" data-intent="parceria">Quero apresentar uma ideia</button>
           </div>
         </div>
       </section>
 
-      <!-- CENA 7 — PROJETOS E SOLUÇÕES -->
-      <section class="scene" id="projetos" data-state="9" data-chapter-section="projetos">
+      <!-- 9 · PROJETOS -->
+      <section class="scene scene--projects" id="projetos" data-state="9" data-chapter-section="projetos">
         <div class="col">
-          <p class="eyebrow reveal">Projetos e soluções</p>
-          <h2 class="title reveal">Ideias que ganham forma.</h2>
-          <p class="lead reveal">
-            Este espaço reúne produtos e projetos desenvolvidos pela Creatix, com o contexto, a solução e o estágio
-            de cada um.
-          </p>
-          <div class="projects" data-projects></div>
+          <h2 class="title reveal">Projetos</h2>
+          <div class="projects reveal" data-projects></div>
         </div>
       </section>
 
-      <!-- CENA 8 — ENCERRAMENTO -->
+      <!-- 10 · ENCERRAMENTO -->
       <section class="scene scene--closing" id="contato" data-state="10" data-chapter-section="contato">
         <div class="closing">
           <h2 class="title title--closing reveal">
-            Sua próxima ideia pode ser o <span class="grad">nosso próximo projeto.</span>
+            Sua próxima ideia pode ser o <span class="accent">nosso próximo projeto.</span>
           </h2>
-          <p class="lead reveal">
-            Seja para desenvolver um sistema, automatizar processos, criar uma experiência digital ou construir um novo
-            produto, queremos conhecer sua ideia.
-          </p>
+          <p class="lead reveal">Conte o que você precisa e a gente conversa sobre os próximos passos.</p>
           <div class="closing__ctas reveal">
-            <button class="btn btn--primary" type="button" data-intent="projeto">Solicitar uma proposta</button>
-            <button class="btn btn--ghost" type="button" data-intent="parceria">
-              Apresentar uma oportunidade de parceria
-            </button>
+            <button class="btn btn--primary" type="button" data-intent="projeto">Desenvolver um projeto</button>
+            <button class="btn btn--ghost" type="button" data-intent="parceria">Apresentar uma parceria</button>
           </div>
         </div>
 
-        <form class="contact reveal" id="formulario" data-contact-form novalidate>
-          <fieldset class="contact__type">
+        <form class="contact reveal" id="formulario" data-contact-form data-state="idle" novalidate>
+          <fieldset class="segmented">
             <legend>Como podemos trabalhar juntos?</legend>
-            <label><input type="radio" name="tipo" value="projeto" checked /> <span>Desenvolver um projeto</span></label>
-            <label><input type="radio" name="tipo" value="parceria" /> <span>Apresentar uma oportunidade de parceria</span></label>
+            <div class="segmented__row">
+              <label><input type="radio" name="tipo" value="projeto" checked /><span>Desenvolver um projeto</span></label>
+              <label><input type="radio" name="tipo" value="parceria" /><span>Apresentar uma parceria</span></label>
+            </div>
           </fieldset>
           <div class="contact__grid">
-            <label class="field">
-              <span>Nome</span>
-              <input name="nome" type="text" autocomplete="name" required />
-            </label>
-            <label class="field">
-              <span>E-mail</span>
-              <input name="email" type="email" autocomplete="email" required />
-            </label>
-            <label class="field field--full">
-              <span>Empresa <small>(opcional)</small></span>
-              <input name="empresa" type="text" autocomplete="organization" />
-            </label>
-            <label class="field field--full">
-              <span data-message-label>Conte sobre o desafio</span>
-              <textarea name="mensagem" rows="5" required></textarea>
-            </label>
+            <div class="field">
+              <label for="f-nome">Nome</label>
+              <input id="f-nome" name="nome" type="text" autocomplete="name" required aria-describedby="e-nome" />
+              <p class="field__error" id="e-nome" data-error-for="nome"></p>
+            </div>
+            <div class="field">
+              <label for="f-email">E-mail</label>
+              <input id="f-email" name="email" type="email" autocomplete="email" required aria-describedby="e-email" />
+              <p class="field__error" id="e-email" data-error-for="email"></p>
+            </div>
+            <div class="field field--full">
+              <label for="f-empresa">Empresa <small>(opcional)</small></label>
+              <input id="f-empresa" name="empresa" type="text" autocomplete="organization" />
+            </div>
+            <div class="field field--full">
+              <label for="f-msg" data-message-label>Conte sobre o desafio</label>
+              <textarea id="f-msg" name="mensagem" rows="4" required aria-describedby="e-msg"></textarea>
+              <p class="field__error" id="e-msg" data-error-for="mensagem"></p>
+            </div>
           </div>
           <div class="contact__actions">
             <button class="btn btn--primary" type="submit">Enviar mensagem</button>
             <p class="contact__status" role="status" aria-live="polite" data-form-status></p>
           </div>
-          <ul class="channels" data-channels hidden></ul>
         </form>
       </section>
     </main>
@@ -400,8 +303,8 @@
         </svg>
         <span class="brand__word">creatix</span>
       </a>
-      <p>Software, inteligência artificial e soluções digitais.</p>
       <p class="footer__copy">© <span data-year>2026</span> Creatix</p>
+      <ul class="channels" data-channels hidden></ul>
     </footer>
 
     <script type="module" src="/src/main.ts"></script>

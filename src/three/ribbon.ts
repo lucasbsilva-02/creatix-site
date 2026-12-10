@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createLightUniforms, type LightUniforms } from './lighting';
 
 export interface Frame {
   c: THREE.Vector3; // center
@@ -93,11 +94,14 @@ varying vec3 vView;
 varying vec3 vLocal;
 varying float vU;
 varying float vGrad;
+varying float vFace;
 void main() {
   vec3 p = aCenter + aSide + aB * aZ * uDepth;
   vLocal = p;
   vU = aU;
   vGrad = aGrad;
+  // 1 nas faces frontal/traseira, 0 nas laterais da extrusão
+  vFace = abs(dot(normal, aB));
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   vView = -mv.xyz;
   vNormal = normalize(normalMatrix * normal);
@@ -111,14 +115,18 @@ uniform float uTail;
 uniform float uHeadGlow;
 uniform float uDissolve;
 uniform float uTime;
+uniform float uShade;
 uniform vec3 uCoral;
 uniform vec3 uMagenta;
 uniform vec3 uClip;
+uniform vec3 uKeyDir, uKeyColor, uRimDir, uRimColor, uFillDir, uFillColor, uBg;
+uniform float uKeyInt, uRimInt, uFillInt, uAmbient, uRough, uMetal;
 varying vec3 vNormal;
 varying vec3 vView;
 varying vec3 vLocal;
 varying float vU;
 varying float vGrad;
+varying float vFace;
 
 float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float noise(vec3 x) {
@@ -140,22 +148,45 @@ void main() {
   }
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vView);
-  vec3 L = normalize(vec3(-0.3, 0.45, 0.85));
-  vec3 L2 = normalize(vec3(0.9, -0.35, 0.3));
+  vec3 Lk = normalize(uKeyDir);
+  // Cor base = gradiente da marca. Nunca depende do tema.
   vec3 base = mix(uCoral, uMagenta, smoothstep(0.0, 1.0, vGrad));
-  float ndl = max(dot(N, L), 0.0);
-  float diff = 0.42 + 0.62 * ndl + 0.18 * max(dot(N, L2), 0.0);
-  float spec = pow(max(dot(N, normalize(L + V)), 0.0), 90.0) * 0.32;
-  float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
-  vec3 col = base * diff + spec * vec3(1.0, 0.92, 0.94) + fres * base * 0.45;
+
+  float ndl = max(dot(N, Lk), 0.0);
+  float ndf = max(dot(N, normalize(uFillDir)), 0.0);
+  float ndv = max(dot(N, V), 0.0);
+
+  // Difuso: ambiente baixo nas laterais para a extrusão ler como sólido.
+  float amb = mix(0.13, uAmbient, vFace);
+  vec3 diff = base * (amb + uKeyColor * uKeyInt * ndl * 0.8 + uFillColor * uFillInt * ndf * 0.5);
+  diff *= 1.0 - 0.1 * uMetal;
+
+  // Especular: GGX simplificado (metal acetinado) + verniz nítido.
+  vec3 H = normalize(Lk + V);
+  float ndh = max(dot(N, H), 0.0);
+  float a = uRough * uRough;
+  float a2 = a * a;
+  float dd = ndh * ndh * (a2 - 1.0) + 1.0;
+  float D = min(a2 / (3.14159265 * dd * dd), 24.0);
+  float fr = pow(1.0 - max(dot(H, V), 0.0), 5.0);
+  vec3 specCol = mix(vec3(1.0), base, uMetal * 0.7);
+  vec3 spec = specCol * (D * 0.035 * (0.35 + 0.65 * fr)) * uKeyColor * uKeyInt * step(0.0, ndl);
+  spec += vec3(1.0) * pow(ndh, 180.0) * 0.9 * uKeyInt * step(0.0, ndl);
+
+  // Rim: contorno quente que separa o objeto do fundo.
+  float rimMask = smoothstep(-0.3, 0.7, dot(N, normalize(uRimDir)));
+  vec3 rim = uRimColor * pow(1.0 - ndv, 3.0) * uRimInt * rimMask;
+
+  vec3 col = diff + spec + rim;
   float glow = smoothstep(uHead - 0.35, uHead, vU) * uHeadGlow;
   col = mix(col, col * 1.25 + vec3(0.12, 0.06, 0.08), glow);
   col += edge * vec3(1.0, 0.78, 0.86) * 1.2;
-  gl_FragColor = vec4(col, 1.0);
+  col = mix(uBg, col, uShade);
+  gl_FragColor = vec4(min(col, vec3(1.0)), 1.0);
 }
 `;
 
-export function createRibbonMaterial(): THREE.ShaderMaterial {
+export function createRibbonMaterial(lights: LightUniforms = createLightUniforms()): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: vertex,
     fragmentShader: fragment,
@@ -167,9 +198,11 @@ export function createRibbonMaterial(): THREE.ShaderMaterial {
       uHeadGlow: { value: 0 },
       uDissolve: { value: 0 },
       uTime: { value: 0 },
+      uShade: { value: 1 },
       uCoral: { value: new THREE.Vector3(244 / 255, 97 / 255, 74 / 255) },
       uClip: { value: new THREE.Vector3(1e9, -1e9, 1e9) },
       uMagenta: { value: new THREE.Vector3(233 / 255, 30 / 255, 140 / 255) },
+      ...lights,
     },
   });
 }

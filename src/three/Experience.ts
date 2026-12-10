@@ -3,7 +3,8 @@ import { buildCenterline, crossingParams, gradientAt } from './logoPath';
 import { buildFormations, RIBBON_DEPTH, weaveOffset } from './formations';
 import { buildRibbonGeometry, createRibbonMaterial, type Frame } from './ribbon';
 import { createParticles } from './particles';
-import { poseAt, sceneParams, smoothstep } from './scrollState';
+import { logoShade, poseAt, sceneParams, smoothstep, textOverlap } from './scrollState';
+import { createLightUniforms, DEFAULT_SCENE, dirFromAngles, setLights, type SceneTheme } from './lighting';
 
 export type Tier = 'high' | 'mobile' | 'low';
 
@@ -11,23 +12,37 @@ export interface ExperienceOptions {
   tier: Tier;
   reducedMotion: boolean;
   onIntroDone?: () => void;
+  /** Pula a intro (ex.: o WebGL demorou e a interface já foi liberada). */
+  skipIntro?: boolean;
 }
 
 const TIER = {
-  high: { particles: 22000, dpr: 1.75, size: 24 },
-  mobile: { particles: 9000, dpr: 1.5, size: 30 },
-  low: { particles: 6000, dpr: 1, size: 30 },
+  high: { particles: 22000, dpr: 2, size: 80 },
+  mobile: { particles: 9000, dpr: 2, size: 90 },
+  low: { particles: 6000, dpr: 1.25, size: 90 },
 } as const;
 
-const INTRO_DURATION = 3.0;
-const INTRO_DELAY = 0.1;
+// Linha do tempo da intro (segundos): desenho da faixa, pausa, extrusão com a luz varrendo a logo.
+const INTRO_DELAY = 0.25;
+const INTRO_DURATION = 4.2;
+const INTRO_HOLD = 0.5;
+const INTRO_EXTRUDE = 1.2;
+const INTRO_TOTAL = INTRO_DELAY + INTRO_DURATION + INTRO_HOLD + INTRO_EXTRUDE;
+const CAM_Z = 10;
+
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+/** Curva (0.65, 0, 0.35, 1) ≈ easeInOutCubic misturada com seno: arranque calmo, chegada suave. */
+function introEase(t: number) {
+  const cubic = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  const sine = -(Math.cos(Math.PI * t) - 1) / 2;
+  return cubic * 0.55 + sine * 0.45;
+}
 
 export class Experience {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
   private root = new THREE.Group();
-  private glow: THREE.Mesh;
   private logo: THREE.Mesh;
   private intro: THREE.Mesh;
   private logoMat: THREE.ShaderMaterial;
@@ -37,7 +52,15 @@ export class Experience {
   private introLen = 0;
   private logoLen = 0;
   private time = 0;
-  private introStart = -1;
+  private introClock = 0;
+  private introSpeed = 1;
+  private lights = createLightUniforms();
+  private keyDir = new THREE.Vector3();
+  private dprCap: number;
+  private frames: number[] = [];
+  private frameTime = 0;
+  private fastWindows = 0;
+  private grace = 1.2;
   private introDone = false;
   private state = 0;
   private stateTarget = 0;
@@ -50,39 +73,22 @@ export class Experience {
   private last = 0;
   private running = false;
   private dpr: number;
-  private slowFrames = 0;
-  private frameSamples = 0;
 
   constructor(canvas: HTMLCanvasElement, private opts: ExperienceOptions) {
     const tier = TIER[opts.tier];
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: opts.tier !== 'low',
-      alpha: true,
+      alpha: false,
       powerPreference: 'high-performance',
     });
-    this.dpr = Math.min(window.devicePixelRatio || 1, tier.dpr);
+    this.dprCap = Math.min(window.devicePixelRatio || 1, tier.dpr);
+    this.dpr = this.dprCap;
     this.renderer.setPixelRatio(this.dpr);
-    this.renderer.setClearColor(0x000000, 0);
-    this.camera.position.set(0, 0, 10);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.setClearColor(DEFAULT_SCENE.clear, 1);
+    this.camera.position.set(0, 0, CAM_Z);
     this.scene.add(this.root);
-
-    // Soft light behind the object: depth without a busy background.
-    this.glow = new THREE.Mesh(
-      new THREE.PlaneGeometry(9, 9),
-      new THREE.ShaderMaterial({
-        transparent: true,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        uniforms: { uAlpha: { value: 0.0 } },
-        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-        fragmentShader:
-          'uniform float uAlpha; varying vec2 vUv; void main(){ vec2 d = vUv - 0.5; float r = length(d); float a = smoothstep(0.5, 0.0, r); a = a*a; vec3 c = mix(vec3(0.957,0.38,0.29), vec3(0.913,0.118,0.55), vUv.x); gl_FragColor = vec4(c, a * uAlpha); }',
-      }),
-    );
-    this.glow.position.z = -3;
-    this.glow.renderOrder = -1;
-    this.scene.add(this.glow);
 
     // --- Logo ribbon -------------------------------------------------------------------------
     const center = buildCenterline(460);
@@ -118,7 +124,7 @@ export class Experience {
     const ext = center.halfWidth * 1.1;
     const startExt = { ...first, c: first.c.clone().addScaledVector(first.t, -ext) };
     const endExt = { ...lastF, c: lastF.c.clone().addScaledVector(lastF.t, ext) };
-    this.logoMat = createRibbonMaterial();
+    this.logoMat = createRibbonMaterial(this.lights);
     this.logoMat.uniforms.uClip.value.set(first.c.y, lastF.c.y, 0.35);
     this.logo = new THREE.Mesh(
       buildRibbonGeometry([startExt, ...logoFrames, endExt], [
@@ -155,7 +161,7 @@ export class Experience {
         grad: 0.15 + 0.7 * Math.abs(Math.sin(s * Math.PI * 1.5)),
       });
     }
-    this.introMat = createRibbonMaterial();
+    this.introMat = createRibbonMaterial(this.lights);
     this.introMat.uniforms.uHeadGlow.value = 0.6;
     this.intro = new THREE.Mesh(buildRibbonGeometry(introFrames), this.introMat);
     this.root.add(this.intro);
@@ -163,12 +169,12 @@ export class Experience {
     // --- Particles ---------------------------------------------------------------------------
     const set = buildFormations(tier.particles);
     this.processNodes = set.processNodes;
-    this.particles = createParticles(set);
+    this.particles = createParticles(set, this.lights);
     this.particles.material.uniforms.uSize.value = tier.size;
     this.particles.material.uniforms.uReduced.value = opts.reducedMotion ? 1 : 0;
     this.root.add(this.particles.points);
 
-    if (opts.reducedMotion) this.finishIntro();
+    if (opts.reducedMotion || opts.skipIntro) this.finishIntro();
     else {
       this.introMat.uniforms.uHead.value = 0;
       this.logoMat.uniforms.uHead.value = 0;
@@ -216,7 +222,7 @@ export class Experience {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.mobile = w / h < 0.85 || w < 760;
-    this.visH = 2 * this.camera.position.z * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    this.visH = 2 * CAM_Z * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     this.visW = this.visH * this.camera.aspect;
     this.particles.material.uniforms.uPR.value = this.renderer.getPixelRatio() * (h / 900);
   };
@@ -258,19 +264,51 @@ export class Experience {
     this.raf = requestAnimationFrame(this.tick);
   };
 
-  /** Drops resolution when frames are consistently slow. */
+  /**
+   * Qualidade adaptativa: mediana do tempo de frame por janela de ~1 s. Acima de 22 ms reduz o DPR em 0,25
+   * (mín. 1); abaixo de 14 ms por 3 janelas seguidas sobe 0,25 (até o teto do tier). Histerese entre as faixas.
+   */
   private monitor(dt: number) {
-    this.frameSamples++;
-    if (dt > 0.03) this.slowFrames++;
-    if (this.frameSamples >= 90) {
-      if (this.slowFrames > 45 && this.dpr > 1) {
-        this.dpr = Math.max(1, this.dpr - 0.25);
-        this.renderer.setPixelRatio(this.dpr);
-        this.resize();
-      }
-      this.frameSamples = 0;
-      this.slowFrames = 0;
+    if (this.grace > 0) {
+      this.grace -= dt;
+      return;
     }
+    this.frames.push(dt);
+    this.frameTime += dt;
+    if (this.frameTime < 1) return;
+    const sorted = [...this.frames].sort((a, b) => a - b);
+    const med = sorted[Math.floor(sorted.length / 2)];
+    this.frames = [];
+    this.frameTime = 0;
+    if (med > 0.022 && this.dpr > 1) {
+      this.setDpr(Math.max(1, this.dpr - 0.25));
+      this.fastWindows = 0;
+    } else if (med < 0.014) {
+      if (++this.fastWindows >= 3 && this.dpr < this.dprCap) {
+        this.setDpr(Math.min(this.dprCap, this.dpr + 0.25));
+        this.fastWindows = 0;
+      }
+    } else this.fastWindows = 0;
+  }
+
+  private setDpr(v: number) {
+    this.dpr = v;
+    this.renderer.setPixelRatio(v);
+    this.resize();
+  }
+
+  /** Acelera o final da intro (wheel/toque/tecla): termina em ~0,6 s, sem salto. */
+  skipIntro() {
+    if (this.introDone) return;
+    this.introSpeed = Math.max(this.introSpeed, (INTRO_TOTAL - this.introClock) / 0.6);
+  }
+
+  /** Aplica o tema de cena instantaneamente (cor de fundo, luzes, mistura das partículas). Sem reconstruir geometria. */
+  setTheme(t: SceneTheme) {
+    this.renderer.setClearColor(t.clear, 1);
+    setLights(this.lights, t);
+    this.particles.setBlendMode(t.particleBlend === 'normal');
+    this.particles.material.uniforms.uGain.value = t.particleGain;
   }
 
   private update(dt: number) {
@@ -279,11 +317,16 @@ export class Experience {
     if (!reduced) this.state += (this.stateTarget - this.state) * (1 - Math.exp(-dt * 5.5));
     const s = this.state;
 
-    // Intro: one band of the logo's own length travels in and becomes the symbol.
+    // Intro: uma faixa do tamanho da logo atravessa a tela e vira o símbolo; pausa; ganha volume sob a luz.
+    let introRot = 0;
+    let sweep = 0;
+    let extrude = 1;
+    let dolly = 1;
     if (!this.introDone) {
-      if (this.introStart < 0) this.introStart = this.time;
-      const t = Math.min(1, Math.max(0, (this.time - this.introStart - INTRO_DELAY) / INTRO_DURATION));
-      const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      this.introClock += dt * this.introSpeed;
+      const tc = this.introClock;
+      const t = clamp01((tc - INTRO_DELAY) / INTRO_DURATION);
+      const e = introEase(t);
       const total = this.introLen + this.logoLen;
       const head = e * total;
       const tail = head - this.logoLen;
@@ -292,21 +335,32 @@ export class Experience {
         m.uniforms.uTail.value = tail;
       }
       this.logoMat.uniforms.uHeadGlow.value = 0.6 * (1 - smoothstep(0.8, 1, t));
-      if (t >= 1) this.finishIntro();
+      const ex = clamp01((tc - INTRO_DELAY - INTRO_DURATION - INTRO_HOLD) / INTRO_EXTRUDE);
+      extrude = -(Math.cos(Math.PI * ex) - 1) / 2;
+      sweep = 1 - extrude;
+      dolly = e;
+      introRot = (1 - e) * 0.55;
+      if (tc >= INTRO_TOTAL) this.finishIntro();
     }
+    this.camera.position.z = CAM_Z + (1 - dolly);
 
     const p = sceneParams(s);
     const pose = poseAt(s, this.mobile);
     const sway = reduced ? 0 : Math.sin(this.time * 0.35) * 0.1 * smoothstep(0.6, 1.2, s) * (1 - smoothstep(9.3, 10, s));
     const breathe = reduced ? 0 : Math.sin(this.time * 0.6) * 0.03;
-    this.root.position.set(pose.x * this.visW, pose.y * this.visH + breathe * 0.3, 0);
-    this.root.rotation.set(pose.rx + breathe * 0.5, pose.ry + sway, 0);
+    this.root.position.set(pose.x * this.visW, pose.y * this.visH + breathe * 0.3, pose.z);
+    this.root.rotation.set(pose.rx + breathe * 0.5, pose.ry + sway + introRot, 0);
     this.root.scale.setScalar(pose.scale);
-    this.glow.position.x = this.root.position.x;
-    this.glow.position.y = this.root.position.y;
-    (this.glow.material as THREE.ShaderMaterial).uniforms.uAlpha.value = 0.16 + 0.06 * smoothstep(0, 1, s);
 
-    this.logoMat.uniforms.uDepth.value = p.depth;
+    // Luz principal: acompanha a rotação da logo, deriva devagar (±8°) e varre as faces durante a extrusão da intro.
+    const drift = reduced ? 0 : Math.sin(this.time * 0.25) * 0.14;
+    const az = -0.42 + sweep * 1.1 + pose.ry * 0.3 + drift;
+    dirFromAngles(this.keyDir, az, 0.55);
+    this.lights.uKeyDir.value.copy(this.keyDir);
+
+    const depth = this.introDone ? p.depth : 0.1 + (p.depth - 0.1) * extrude;
+    this.logoMat.uniforms.uDepth.value = depth;
+    this.logoMat.uniforms.uShade.value = logoShade(s);
     this.logoMat.uniforms.uDissolve.value = p.dissolve;
     this.logo.visible = p.dissolve < 0.999;
     this.logoMat.uniforms.uTime.value = this.time;
@@ -317,8 +371,8 @@ export class Experience {
     pu.uMix.value = p.mix;
     pu.uTime.value = this.time;
     // dim while text sits over the object on narrow screens
-    const dim = this.mobile ? 0.55 : 1;
-    pu.uAlpha.value = p.particleAlpha * (s > 1.5 && s < 9.5 ? dim : 1);
+    const dim = this.mobile ? 0.45 : 1;
+    pu.uAlpha.value = p.particleAlpha * textOverlap(s) * (s > 1.5 && s < 9.5 ? dim : 1);
     this.particles.points.visible = p.particleAlpha > 0.001;
 
     const target = this.highlight >= 0 && Math.abs(s - 7) < 0.35 ? 1 : 0;
