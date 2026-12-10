@@ -7,40 +7,15 @@ import './styles/main.css';
 
 import { CONTACT } from './config/site';
 import { PROJECTS } from './content/projects';
-import { stateFromScroll, type Anchor } from './three/scrollState';
-import type { Experience, Tier } from './three/Experience';
+import { initScene } from './sceneBridge';
 
 const root = document.documentElement;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const $ = <T extends Element = HTMLElement>(sel: string, el: ParentNode = document) => el.querySelector<T>(sel);
 const $$ = <T extends Element = HTMLElement>(sel: string, el: ParentNode = document) => [...el.querySelectorAll<T>(sel)];
 
-let experience: Experience | null = null;
 
 /* ------------------------------------------------------------------ scroll director */
-
-const stateSections = $$<HTMLElement>('section[data-state]');
-let anchors: Anchor[] = [];
-
-function measureAnchors() {
-  const vh = window.innerHeight;
-  const max = Math.max(0, document.documentElement.scrollHeight - vh);
-  const list: Anchor[] = [];
-  for (const el of stateSections) {
-    const state = Number(el.dataset.state);
-    const top = el.getBoundingClientRect().top + window.scrollY;
-    const h = el.offsetHeight;
-    if (state === 0) {
-      list.push({ state, scroll: 0 });
-      continue;
-    }
-    // A section "owns" the scene from the moment it fills the viewport until it starts to leave.
-    const enter = top - Math.max(0, vh - h) / 2;
-    list.push({ state, scroll: Math.min(max, Math.max(0, enter)) });
-    if (h > vh * 1.15) list.push({ state, scroll: Math.min(max, top + h - vh * 1.05) });
-  }
-  anchors = list;
-}
 
 const topLinks = $$<HTMLAnchorElement>('.topnav a:not(.topnav__sheet-cta)');
 const chapterSections = $$<HTMLElement>('[data-chapter-section]');
@@ -96,7 +71,7 @@ function onScroll() {
     const y = window.scrollY;
     topbar?.classList.toggle('is-scrolled', y > window.innerHeight * 0.8);
 
-    experience?.setState(stateFromScroll(y, anchors));
+    scene.update(y);
 
     const ch = currentChapter();
     if (ch !== lastChapter) {
@@ -112,7 +87,7 @@ function onScroll() {
     if (st !== lastStep) {
       lastStep = st;
       for (const s of steps) s.classList.toggle('is-active', Number(s.dataset.step) <= st && st >= 0);
-      experience?.setHighlight(st);
+      scene.setHighlight(st);
     }
   });
 }
@@ -305,93 +280,17 @@ function renderProjects() {
   ).join('')}</ul>`;
 }
 
-/* ------------------------------------------------------------------ 3D */
+/* ------------------------------------------------------------------ boot */
 
-function detectTier(): Tier {
-  const nav = navigator as Navigator & { deviceMemory?: number };
-  const coarse = window.matchMedia('(pointer: coarse)').matches;
-  const small = Math.min(window.innerWidth, window.innerHeight) < 600 || window.innerWidth < 760;
-  const weak = (nav.hardwareConcurrency ?? 8) <= 4 || (nav.deviceMemory ?? 8) <= 4;
-  if (weak && (coarse || small)) return 'low';
-  if (coarse || small) return 'mobile';
-  return weak ? 'low' : 'high';
-}
-
-function supportsWebGL2(): boolean {
-  try {
-    const c = document.createElement('canvas');
-    return !!c.getContext('webgl2');
-  } catch {
-    return false;
-  }
-}
-
-/* ------------------------------------------------------------------ intro */
-
-let introEnded = false;
-let sceneStarted = false;
+const scene = initScene({ onIntroEnd: mountThemeExplorer });
 
 function mountThemeExplorer() {
   // Substituído estaticamente no build: em produção a condição é `false` e o import dinâmico é removido.
   if (import.meta.env.DEV || import.meta.env.VITE_THEME_EXPLORER === 'true') {
-    import('./dev/themeExplorer').then((m) => m.mountThemeExplorer(() => experience));
+    import('./dev/themeExplorer').then((m) => m.mountThemeExplorer(() => scene.getExperience()));
   }
 }
 
-/** intro → intro-out (900 ms: cabeçalho e título do hero entram) → nada. */
-function endIntro() {
-  if (introEnded) return;
-  introEnded = true;
-  window.removeEventListener('wheel', onIntroInput);
-  window.removeEventListener('touchstart', onIntroInput);
-  window.removeEventListener('keydown', onIntroInput);
-  root.classList.add('intro-out');
-  root.classList.remove('intro');
-  window.setTimeout(() => root.classList.remove('intro-out'), 900);
-  mountThemeExplorer();
-}
-
-function onIntroInput() {
-  experience?.skipIntro();
-}
-
-async function startScene() {
-  const canvas = $<HTMLCanvasElement>('#scene');
-  if (!canvas || !supportsWebGL2()) {
-    root.classList.add('no-webgl');
-    endIntro();
-    return;
-  }
-  try {
-    const { Experience } = await import('./three/Experience');
-    experience = new Experience(canvas, {
-      tier: detectTier(),
-      reducedMotion,
-      // se a interface já foi liberada (WebGL lento), a logo aparece pronta, sem refazer a intro
-      skipIntro: introEnded,
-      onIntroDone: () => (reducedMotion ? window.setTimeout(endIntro, 600) : endIntro()),
-    });
-    measureAnchors();
-    experience.setState(stateFromScroll(window.scrollY, anchors));
-    experience.setHighlight(activeStep());
-    experience.start();
-    sceneStarted = true;
-    root.classList.add('webgl-ready');
-    canvas.addEventListener('webglcontextlost', (e) => {
-      e.preventDefault();
-      experience?.stop();
-      root.classList.remove('webgl-ready');
-      root.classList.add('no-webgl');
-      endIntro();
-    });
-  } catch (err) {
-    console.warn('[creatix] 3D desativado:', err);
-    root.classList.add('no-webgl');
-    endIntro();
-  }
-}
-
-/* ------------------------------------------------------------------ boot */
 
 setupReveals();
 setupMenu();
@@ -400,35 +299,15 @@ renderProjects();
 const year = $<HTMLElement>('[data-year]');
 if (year) year.textContent = String(new Date().getFullYear());
 
-measureAnchors();
+scene.measure();
 onScroll();
 window.addEventListener('scroll', onScroll, { passive: true });
 window.addEventListener('resize', () => {
-  measureAnchors();
+  scene.measure();
   onScroll();
 });
 new ResizeObserver(() => {
-  measureAnchors();
+  scene.measure();
   onScroll();
 }).observe(document.body);
 
-if (!reducedMotion) {
-  window.addEventListener('wheel', onIntroInput, { passive: true });
-  window.addEventListener('touchstart', onIntroInput, { passive: true });
-  window.addEventListener('keydown', onIntroInput);
-}
-
-// Deixa a página pintar primeiro; o bundle 3D carrega logo depois.
-const idle = (cb: () => void) => {
-  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(cb, { timeout: 600 });
-  else setTimeout(cb, 120);
-};
-if (document.readyState === 'complete') idle(startScene);
-else window.addEventListener('load', () => idle(startScene), { once: true });
-
-// Rede de segurança: se o WebGL não iniciar em 2,5 s, libera a interface (fica a logo estática de fallback).
-window.setTimeout(() => {
-  if (!sceneStarted) endIntro();
-}, 2500);
-// E nunca deixa a página presa na intro.
-window.setTimeout(endIntro, 15000);
