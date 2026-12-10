@@ -1,6 +1,4 @@
-import { STATE_FORMATION } from './formations';
-
-export const STATE_COUNT = 11; // 0 hero … 10 closing
+export const STATE_COUNT = 12; // 0 início … 11 contato
 
 export interface Anchor {
   state: number;
@@ -14,9 +12,9 @@ export const smoothstep = (a: number, b: number, v: number) => {
 };
 
 /**
- * Continuous narrative state from the scroll position. Between two anchors the fraction is
- * eased with a plateau, so each section holds its composition while it is being read and the
- * transformation happens in the gap between sections. Fully reversible.
+ * Estado narrativo contínuo a partir do scroll. Entre duas âncoras a fração é suavizada com um platô,
+ * então cada seção mantém a composição enquanto é lida e a transformação acontece no vão entre seções.
+ * Totalmente reversível.
  */
 export function stateFromScroll(scroll: number, anchors: Anchor[]): number {
   if (!anchors.length) return 0;
@@ -33,90 +31,79 @@ export function stateFromScroll(scroll: number, anchors: Anchor[]): number {
   return a[a.length - 1].state;
 }
 
-export interface Pose {
-  x: number; // fração da largura visível em z = 0
-  y: number; // fração da altura visível
-  z: number; // unidades de mundo (negativo = atrás, positivo = primeiro plano)
-  rx: number;
-  ry: number;
-  scale: number;
+/** Objeto sólido (ou a logo) que mora em cada estado; null = só poeira / nada. */
+export type ObjectId = 'logo' | 'software' | 'ia' | 'sites' | 'produtos' | 'processo' | 'modelos';
+export const STATE_OBJECT: (ObjectId | null)[] = [
+  'logo', // 0
+  'logo', // 1
+  null, // 2 poeira
+  'software', // 3
+  'ia', // 4
+  'sites', // 5
+  'produtos', // 6
+  'processo', // 7
+  'modelos', // 8
+  null, // 9 poeira
+  null, // 10 faixa das dúvidas
+  'logo', // 11
+];
+
+/** Formação-alvo da poeira em cada estado. */
+export type FormationId = 'logo' | 'software' | 'ia' | 'sites' | 'produtos' | 'processo' | 'modelos' | 'cloud' | 'vortex';
+export const FORMATIONS: FormationId[] = ['logo', 'software', 'ia', 'sites', 'produtos', 'processo', 'modelos', 'cloud', 'vortex'];
+export const STATE_FORMATION: FormationId[] = [
+  'logo', 'logo', 'cloud', 'software', 'ia', 'sites', 'produtos', 'processo', 'modelos', 'cloud', 'cloud', 'logo',
+];
+
+/** Estados em que a poeira se acomoda (nuvem larga) em vez de sumir. */
+const CLOUD_STATES = [2, 9];
+/** Intervalos [i, i+1] em que há troca de objeto, portanto poeira como matéria de transição. */
+const DUST_INTERVALS = [1, 2, 3, 4, 5, 6, 7, 8, 10];
+export const DUST_PEAK = 0.85;
+export const DUST_CLOUD = 0.4;
+
+/**
+ * Opacidade da poeira: pico no meio das transições entre objetos, nuvem visível ao redor dos estados 2 e 9,
+ * e ~0 nos platôs (1, 3–8, 11), onde o objeto sólido fica sozinho.
+ */
+export function dustAlpha(s: number): number {
+  let a = 0;
+  for (const i of DUST_INTERVALS) {
+    const t = clamp(s - i);
+    if (s >= i && s <= i + 1) a = Math.max(a, DUST_PEAK * Math.pow(Math.sin(Math.PI * t), 1.2));
+  }
+  for (const c of CLOUD_STATES) a = Math.max(a, DUST_CLOUD * (1 - smoothstep(0.12, 0.6, Math.abs(s - c))));
+  return a;
+}
+
+/** Par de formações e mistura da poeira para o estado contínuo s. */
+export function dustPair(s: number) {
+  const st = clamp(s, 0, STATE_COUNT - 1);
+  const i = Math.min(STATE_COUNT - 2, Math.floor(st));
+  return { from: STATE_FORMATION[i], to: STATE_FORMATION[i + 1], mix: st - i };
 }
 
 /**
- * Composição por estado (desktop). Objetos grandes, alguns sangrando para fora do quadro.
- * Visível a z = 0: altura ~6,3 u, largura ~10 u (16:10). A logo tem 3,2 u de largura em escala 1.
+ * Dissolução (0 = sólido, 1 = sumiu) de um objeto cujo estado-casa é `home`: some na transição seguinte e
+ * aparece na anterior; a troca acontece na parte central do vão, sem sobreposição longa.
  */
-const DESKTOP: Pose[] = [
-  { x: 0, y: 0.17, z: 0, rx: 0.1, ry: -0.34, scale: 1.5 }, // 0 hero: logo enorme, centralizada
-  { x: 0, y: 0, z: -3, rx: 0.3, ry: -0.6, scale: 2.5 }, // 1 propósito: logo ao fundo, atrás do texto
-  { x: 0, y: 0, z: 0, rx: 0.12, ry: -0.2, scale: 2.4 }, // 2 serviços: nuvem ao redor do texto
-  { x: 0.29, y: 0.02, z: 0, rx: 0.18, ry: -0.42, scale: 1.95 }, // 3 software: painéis à direita, sangrando
-  { x: -0.13, y: 0, z: -1.5, rx: 0.1, ry: 0.3, scale: 2.0 }, // 4 IA: rede atrás do texto
-  { x: -0.28, y: 0.02, z: 0, rx: 0.14, ry: 0.35, scale: 1.85 }, // 5 landing: browser à esquerda
-  { x: 0.2, y: -0.14, z: 2.5, rx: 0, ry: 0.15, scale: 1.5 }, // 6 produto: cubo em primeiro plano
-  { x: 0, y: -0.03, z: 0, rx: 0.1, ry: -0.1, scale: 2.6 }, // 7 processo: linha na largura toda
-  { x: 0, y: 0.04, z: -4.5, rx: 0.1, ry: 0.35, scale: 1.7 }, // 8 parceria: atrás, entre as colunas
-  { x: 0.24, y: 0, z: 0, rx: 0, ry: -0.2, scale: 1.1 }, // 9 projetos: órbita pequena
-  { x: 0, y: 0.21, z: 0, rx: 0.08, ry: -0.3, scale: 1.5 }, // 10 encerramento: logo recomposta
-];
-
-/** Mobile: x = 0, objeto na metade de cima, texto abaixo (a coluna estreita tem ~2,9 u). */
-const MOBILE: Pose[] = [
-  { x: 0, y: 0.17, z: 0, rx: 0.07, ry: -0.2, scale: 0.8 },
-  { x: 0, y: 0.2, z: -1.5, rx: 0.3, ry: -0.6, scale: 1.25 },
-  { x: 0, y: 0.2, z: 0, rx: 0.12, ry: -0.2, scale: 1.0 },
-  { x: 0, y: 0.24, z: 0, rx: 0.18, ry: -0.42, scale: 1.1 },
-  { x: 0, y: 0.24, z: -1, rx: 0.1, ry: 0.3, scale: 1.2 },
-  { x: 0, y: 0.24, z: 0, rx: 0.14, ry: 0.35, scale: 1.0 },
-  { x: 0, y: 0.2, z: 0, rx: 0, ry: 0.15, scale: 1.0 },
-  { x: 0, y: 0.26, z: 0, rx: 0.1, ry: -0.1, scale: 0.95 },
-  { x: 0, y: 0.24, z: -1, rx: 0.1, ry: 0.35, scale: 1.1 },
-  { x: 0, y: 0.24, z: 0, rx: 0, ry: -0.2, scale: 0.8 },
-  { x: 0, y: 0.26, z: 0, rx: 0.05, ry: -0.12, scale: 0.8 },
-];
-
-export function poseAt(s: number, mobile: boolean): Pose {
-  const keys = mobile ? MOBILE : DESKTOP;
-  const i = Math.floor(clamp(s, 0, STATE_COUNT - 1));
-  const j = Math.min(STATE_COUNT - 1, i + 1);
-  const t = s - i;
-  const A = keys[i], B = keys[j];
-  const m = (a: number, b: number) => a + (b - a) * t;
-  return { x: m(A.x, B.x), y: m(A.y, B.y), z: m(A.z, B.z), rx: m(A.rx, B.rx), ry: m(A.ry, B.ry), scale: m(A.scale, B.scale) };
+export function dissolveFor(home: number, s: number): number {
+  if (s >= home) return smoothstep(home + 0.1, home + 0.55, s);
+  return 1 - smoothstep(home - 0.8, home - 0.35, s);
 }
 
-const bump = (s: number, k: number, w0 = 0.3, w1 = 0.85) => 1 - smoothstep(w0, w1, Math.abs(s - k));
-
-/** Quanto a logo mesh "recua" (mistura com o fundo) quando o texto passa sobre ela (estado 1). */
-export function logoShade(s: number): number {
-  return 1 - 0.4 * bump(s, 1);
+/** Dissolução da logo, que mora nos estados 0, 1 e 11. */
+export function logoDissolve(s: number): number {
+  if (s <= 1) return 0;
+  if (s <= 6) return dissolveFor(1, s);
+  return dissolveFor(11, s);
 }
 
-/** Fator de brilho das partículas quando há texto sobre elas (estados 2, 4 e 8). */
-export function textOverlap(s: number): number {
-  return 1 - 0.4 * bump(s, 2) - 0.5 * bump(s, 4) - 0.72 * bump(s, 8);
-}
-
-export interface SceneParams {
-  /** extrusion depth factor of the ribbon (2D → 3D) */
-  depth: number;
-  /** 0 = solid mesh, 1 = fully dissolved */
-  dissolve: number;
-  particleAlpha: number;
-  from: number;
-  to: number;
-  mix: number;
-}
-
-export function sceneParams(s: number): SceneParams {
-  const st = clamp(s, 0, STATE_COUNT - 1);
-  const i = Math.min(STATE_COUNT - 2, Math.floor(st));
-  const t = st - i;
-  // já no hero a logo tem volume (0.75); a extrusão completa chega ao estado 1
-  const depth = 0.75 + 0.25 * smoothstep(0, 1, st);
-  const dissolveOut = smoothstep(1.02, 1.55, st);
-  const dissolveIn = smoothstep(9.45, 9.92, st);
-  const dissolve = st < 5 ? dissolveOut : 1 - dissolveIn;
-  const particleAlpha = smoothstep(1.0, 1.18, st) * (1 - smoothstep(9.8, 10, st));
-  return { depth, dissolve, particleAlpha, from: STATE_FORMATION[i], to: STATE_FORMATION[i + 1], mix: t };
+/**
+ * Parâmetros da logo ao longo da rolagem: 0 = plana, de frente, sem luz (casa com o SVG);
+ * 1 = com volume e luz dramática.
+ */
+export function logoVolume(s: number): number {
+  if (s <= 6) return smoothstep(0.08, 0.6, s);
+  return 1 - smoothstep(10.5, 10.95, s);
 }

@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { createLightUniforms, type LightUniforms } from './lighting';
 
 export interface Frame {
   c: THREE.Vector3; // center
@@ -88,121 +87,65 @@ attribute vec3 aB;
 attribute float aZ;
 attribute float aU;
 attribute float aGrad;
-uniform float uDepth;
 varying vec3 vNormal;
-varying vec3 vView;
-varying vec3 vLocal;
 varying float vU;
 varying float vGrad;
-varying float vFace;
 void main() {
-  vec3 p = aCenter + aSide + aB * aZ * uDepth;
-  vLocal = p;
+  vec3 p = aCenter + aSide + aB * aZ;
   vU = aU;
   vGrad = aGrad;
-  // 1 nas faces frontal/traseira, 0 nas laterais da extrusão
-  vFace = abs(dot(normal, aB));
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
-  vView = -mv.xyz;
   vNormal = normalize(normalMatrix * normal);
   gl_Position = projectionMatrix * mv;
 }
 `;
 
+// Faixa fosca no gradiente da marca, iluminada suavemente pela key: sem brilho, sem emissivo, sem glow.
 const fragment = /* glsl */ `
 uniform float uHead;
 uniform float uTail;
-uniform float uHeadGlow;
-uniform float uDissolve;
-uniform float uTime;
-uniform float uShade;
 uniform vec3 uCoral;
 uniform vec3 uMagenta;
-uniform vec3 uClip;
-uniform vec3 uKeyDir, uKeyColor, uRimDir, uRimColor, uFillDir, uFillColor, uBg;
-uniform float uKeyInt, uRimInt, uFillInt, uAmbient, uRough, uMetal;
+uniform vec3 uKeyDir;
+uniform vec3 uKeyColor;
+uniform vec3 uFillColor;
+uniform float uAmbient;
 varying vec3 vNormal;
-varying vec3 vView;
-varying vec3 vLocal;
 varying float vU;
 varying float vGrad;
-varying float vFace;
-
-float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-float noise(vec3 x) {
-  vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
-}
-
 void main() {
   if (vU > uHead || vU < uTail) discard;
-  // horizontal cuts of the two arms (logo only)
-  if (vLocal.x > uClip.z && (vLocal.y > uClip.x + 1e-4 || vLocal.y < uClip.y - 1e-4)) discard;
-  float edge = 0.0;
-  if (uDissolve > 0.0) {
-    float n = noise(vLocal * 5.0) * 0.65 + noise(vLocal * 13.0) * 0.35;
-    float th = uDissolve * 1.08 - 0.04;
-    if (n < th) discard;
-    edge = 1.0 - smoothstep(0.0, 0.07, n - th);
-  }
   vec3 N = normalize(vNormal);
-  vec3 V = normalize(vView);
-  vec3 Lk = normalize(uKeyDir);
-  // Cor base = gradiente da marca. Nunca depende do tema.
+  if (!gl_FrontFacing) N = -N;
   vec3 base = mix(uCoral, uMagenta, smoothstep(0.0, 1.0, vGrad));
-
-  float ndl = max(dot(N, Lk), 0.0);
-  float ndf = max(dot(N, normalize(uFillDir)), 0.0);
-  float ndv = max(dot(N, V), 0.0);
-
-  // Difuso: ambiente baixo nas laterais para a extrusão ler como sólido.
-  float amb = mix(0.13, uAmbient, vFace);
-  vec3 diff = base * (amb + uKeyColor * uKeyInt * ndl * 0.8 + uFillColor * uFillInt * ndf * 0.5);
-  diff *= 1.0 - 0.1 * uMetal;
-
-  // Especular: GGX simplificado (metal acetinado) + verniz nítido.
-  vec3 H = normalize(Lk + V);
-  float ndh = max(dot(N, H), 0.0);
-  float a = uRough * uRough;
-  float a2 = a * a;
-  float dd = ndh * ndh * (a2 - 1.0) + 1.0;
-  float D = min(a2 / (3.14159265 * dd * dd), 24.0);
-  float fr = pow(1.0 - max(dot(H, V), 0.0), 5.0);
-  vec3 specCol = mix(vec3(1.0), base, uMetal * 0.7);
-  vec3 spec = specCol * (D * 0.035 * (0.35 + 0.65 * fr)) * uKeyColor * uKeyInt * step(0.0, ndl);
-  spec += vec3(1.0) * pow(ndh, 180.0) * 0.9 * uKeyInt * step(0.0, ndl);
-
-  // Rim: contorno quente que separa o objeto do fundo.
-  float rimMask = smoothstep(-0.3, 0.7, dot(N, normalize(uRimDir)));
-  vec3 rim = uRimColor * pow(1.0 - ndv, 3.0) * uRimInt * rimMask;
-
-  vec3 col = diff + spec + rim;
-  float glow = smoothstep(uHead - 0.35, uHead, vU) * uHeadGlow;
-  col = mix(col, col * 1.25 + vec3(0.12, 0.06, 0.08), glow);
-  col += edge * vec3(1.0, 0.78, 0.86) * 1.2;
-  col = mix(uBg, col, uShade);
-  gl_FragColor = vec4(min(col, vec3(1.0)), 1.0);
+  float ndl = dot(N, normalize(uKeyDir));
+  float wrap = clamp(ndl * 0.6 + 0.4, 0.0, 1.0);
+  vec3 col = base * (uAmbient * uFillColor + uKeyColor * wrap * 1.05);
+  gl_FragColor = vec4(col, 1.0);
+  #include <colorspace_fragment>
 }
 `;
 
-export function createRibbonMaterial(lights: LightUniforms = createLightUniforms()): THREE.ShaderMaterial {
+export interface RibbonUniforms {
+  uHead: { value: number };
+  uTail: { value: number };
+  uKeyDir: { value: THREE.Vector3 };
+  uKeyColor: { value: THREE.Color };
+  uFillColor: { value: THREE.Color };
+}
+
+export function createRibbonMaterial(shared: Pick<RibbonUniforms, 'uKeyDir' | 'uKeyColor' | 'uFillColor'>): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: vertex,
     fragmentShader: fragment,
     side: THREE.DoubleSide,
     uniforms: {
-      uDepth: { value: 1 },
-      uHead: { value: 1e9 },
+      uHead: { value: 0 },
       uTail: { value: -1e9 },
-      uHeadGlow: { value: 0 },
-      uDissolve: { value: 0 },
-      uTime: { value: 0 },
-      uShade: { value: 1 },
-      uCoral: { value: new THREE.Vector3(244 / 255, 97 / 255, 74 / 255) },
-      uClip: { value: new THREE.Vector3(1e9, -1e9, 1e9) },
-      uMagenta: { value: new THREE.Vector3(233 / 255, 30 / 255, 140 / 255) },
-      ...lights,
+      uAmbient: { value: 0.85 },
+      uCoral: { value: new THREE.Color('#F4614A') },
+      uMagenta: { value: new THREE.Color('#E91E8C') },
+      ...shared,
     },
   });
 }
