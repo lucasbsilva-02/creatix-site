@@ -210,8 +210,8 @@ function derive(p) {
   /* ---- cena (nunca azul: matizes entre ~340° e ~40°) ---- */
   const hw = (h) => (h > 100 ? h : h); // matizes já são quentes
   if (dark) {
-    t.sceneObject = oklch(0.6, Math.min(0.11, s.C * 0.8), hS);
-    t.sceneObject2 = oklch(0.44, Math.min(0.09, s.C * 0.7), hS);
+    t.sceneObject = oklch(0.6, Math.min(0.12, Math.max(0.08, s.C * 0.8)), hS);
+    t.sceneObject2 = oklch(0.44, Math.min(0.1, Math.max(0.07, s.C * 0.7)), hS);
     t.sceneKey = oklch(0.96, 0.03, 40);
     t.sceneRim = oklch(0.88, Math.min(0.07, s.C), hS);
     t.sceneFill = oklch(0.5, 0.08, 15);

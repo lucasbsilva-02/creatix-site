@@ -25,8 +25,8 @@
   --c-focus: #FE5A58;
   --c-wordmark: #F3F4F6;
   --scene-scheme: dark;
-  --scene-object: #8E7A81;
-  --scene-object-2: #5D4E53;
+  --scene-object: #A76C82;
+  --scene-object-2: #714254;
   --scene-accent-a: #F04D4D;
   --scene-accent-b: #E6007E;
   --scene-key: #FEEEE8;
@@ -216,7 +216,8 @@ html.intro-out .topbar {
 }
 
 /* WebGL desenha o símbolo; a troca com o SVG não tem transição (alinhado ao pixel) */
-html[data-logo='webgl'] .lockup__symbol {
+html[data-logo='webgl'] .lockup--hero .lockup__symbol,
+html[data-logo='webgl'] .lockup--end .lockup__symbol {
   opacity: 0;
 }
 .lockup__word {
