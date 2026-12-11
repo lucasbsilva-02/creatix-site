@@ -361,3 +361,64 @@ export function orderByHeight(set: SurfaceSet, up: THREE.Vector3, dir: 1 | -1, s
   }
   return { set: out, h };
 }
+
+/** Amostras de um objeto prontas para o fluxo contínuo: ordenadas pela chave espacial comum e com a "bordosidade" (edge). */
+export interface FlowSet extends SurfaceSet {
+  /** 1 = contorno (aresta viva ou silhueta), 0 = interior liso; calculado no assamento */
+  edge: Float32Array;
+  /** altura normalizada de tela (0 = base … 1 = topo) de cada amostra, na ordem final */
+  h: Float32Array;
+}
+
+/**
+ * Chave espacial comum (PLAN-v7 §2): as amostras de todos os objetos são ordenadas do topo para a base em `bands` faixas
+ * de igual contagem e, dentro de cada faixa, da esquerda para a direita. Assim a partícula i do topo de A é a do topo de B,
+ * e as trajetórias entre eles não se cruzam. `up`, `right` e `view` são os eixos de tela no espaço local do objeto.
+ *
+ * `edge`: contorno = arestas vivas (rank ≈ 0, do assamento) ∨ silhueta em relação à vista (1 − |n·view|)³; vale 0..1.
+ */
+export function orderFlow(set: SurfaceSet, up: THREE.Vector3, right: THREE.Vector3, view: THREE.Vector3, bands = 48): FlowSet {
+  const n = set.count;
+  const key = new Float32Array(n), kx = new Float32Array(n);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const x = set.pos[i * 3], y = set.pos[i * 3 + 1], z = set.pos[i * 3 + 2];
+    const k = x * up.x + y * up.y + z * up.z;
+    key[i] = k;
+    kx[i] = x * right.x + y * right.y + z * right.z;
+    if (k < lo) lo = k;
+    if (k > hi) hi = k;
+  }
+  const span = Math.max(1e-6, hi - lo);
+  const idx = new Uint32Array(n);
+  for (let i = 0; i < n; i++) idx[i] = i;
+  // do topo para a base
+  const byH = Array.from(idx).sort((a, b) => key[b] - key[a]);
+  const per = Math.max(1, Math.ceil(n / bands));
+  const order = new Uint32Array(n);
+  for (let b = 0; b * per < n; b++) {
+    const part = byH.slice(b * per, Math.min(n, (b + 1) * per)).sort((p, q) => kx[p] - kx[q]);
+    for (let k = 0; k < part.length; k++) order[b * per + k] = part[k];
+  }
+  const out: FlowSet = {
+    ...set,
+    pos: new Float32Array(n * 3), nrm: new Float32Array(n * 3), rank: new Float32Array(n), role: new Float32Array(n),
+    edge: new Float32Array(n), h: new Float32Array(n),
+  };
+  for (let i = 0; i < n; i++) {
+    const s = order[i];
+    for (let k = 0; k < 3; k++) { out.pos[i * 3 + k] = set.pos[s * 3 + k]; out.nrm[i * 3 + k] = set.nrm[s * 3 + k]; }
+    out.rank[i] = set.rank[s];
+    out.role[i] = set.role[s];
+    out.h[i] = (key[s] - lo) / span;
+    const feature = 1 - smoothstepN(0.02, 0.14, set.rank[s]);
+    const nv = Math.abs(set.nrm[s * 3] * view.x + set.nrm[s * 3 + 1] * view.y + set.nrm[s * 3 + 2] * view.z);
+    const sil = Math.pow(1 - Math.min(1, nv), 3);
+    out.edge[i] = Math.max(feature, sil * 0.9);
+  }
+  return out;
+}
+function smoothstepN(a: number, b: number, v: number) {
+  const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}

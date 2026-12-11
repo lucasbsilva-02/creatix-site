@@ -19,7 +19,7 @@ const parts = new Set((process.argv[4] ?? 'map,shots,hover,logo,dist').split(','
 const tag = `${W}x${H}`;
 const mobile = W < 700;
 const IDS = ['software', 'ia', 'sites', 'produtos', 'processo', 'modelos'];
-const TL = mobile ? { read: 0.55, hold: 0.15 } : { read: 0.4, hold: 0.2 };
+const TL = mobile ? { read: 0.55, hold: 0.15, win: [0.7, 0.95] } : { read: 0.4, hold: 0.2, win: [0.78, 1.05] };
 
 const { browser, page, logs } = await launch({ width: W, height: H }, { touch: mobile });
 await page.goto(`${BASE}/`, { waitUntil: 'load' });
@@ -66,7 +66,12 @@ for (const id of IDS) {
   m.hold = m.fragStart != null && m.formEnd != null ? m.fragStart - m.formEnd : null;
   map[id] = m;
   const ok = (name, v, msg) => checks.push({ id, name, ok: !!v, msg });
-  ok('formStart ≥ palco visível', m.formStart >= m.stageEnters - 0.05 * vh, `${m.formStart} vs ${m.stageEnters}`);
+  // v7: janela de formação ≈ 2× a v6 (desktop ≈ 0,9–1,0 vh, mobile ≈ 0,8 vh); começa com o palco ainda abaixo da viewport
+  // (as partículas já descem do objeto anterior), mas nunca antes do fim da fragmentação do anterior (menos 0,15 vh)
+  const win = (m.formEnd - m.formStart) / vh;
+  ok('janela de formação em vh', win >= TL.win[0] && win <= TL.win[1], `${win.toFixed(2)} vh`);
+  const prev = IDS[IDS.indexOf(id) - 1];
+  if (prev) ok('formação só depois da saída do anterior (−0,15 vh)', m.formStart >= map[prev].fragEnd - 0.15 * vh, `${m.formStart} vs ${map[prev].fragEnd}`);
   ok('|formEnd − titleRead| ≤ 2% vh', Math.abs(m.formEnd - m.titleRead) <= 0.02 * vh + 10, `${m.formEnd} vs ${m.titleRead}`);
   ok('fragEnd antes de o palco sair', m.fragEnd != null && (m.stageLeaves == null || m.fragEnd < m.stageLeaves), `${m.fragEnd} vs ${m.stageLeaves}`);
   ok('permanência ≥ piso', m.hold >= TL.hold * vh - 10, `${m.hold} vs ${TL.hold * vh}`);

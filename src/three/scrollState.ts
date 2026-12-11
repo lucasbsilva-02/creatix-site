@@ -163,8 +163,11 @@ export interface Timeline {
 }
 export const MOBILE_MAX_WIDTH = 700;
 export const TIMELINE: { desktop: Timeline; mobile: Timeline } = {
-  desktop: { enter: 0.95, read: 0.4, floorForm: 0.35, hold: 0.2, exit0: 0.3, exit1: 0.06, secB0: 0.8, secB1: 0.4 },
-  mobile: { enter: 0.95, read: 0.55, floorForm: 0.35, hold: 0.15, exit0: 0.3, exit1: 0.06, secB0: 0.8, secB1: 0.4 },
+  // v7 (PLAN-v7 §3): janela de formação ≈ 2× a da v6 (desktop ≈ 0,9–1,0 vh de rolagem, mobile ≈ 0,8 vh). Começa com o palco
+  // ainda abaixo da viewport (as partículas já descem pela tela vindas do objeto anterior) e termina, como antes, quando o
+  // título chega à linha de leitura. v6: enter 0,95 / piso 0,35 (≈ 0,5 vh no desktop, ≈ 0,66 vh no mobile).
+  desktop: { enter: 1.4, read: 0.4, floorForm: 0.9, hold: 0.2, exit0: 0.3, exit1: 0.06, secB0: 0.8, secB1: 0.4 },
+  mobile: { enter: 1.1, read: 0.55, floorForm: 0.8, hold: 0.15, exit0: 0.3, exit1: 0.06, secB0: 0.8, secB1: 0.4 },
 };
 export const timelineFor = (viewportWidth: number): Timeline => (viewportWidth < MOBILE_MAX_WIDTH ? TIMELINE.mobile : TIMELINE.desktop);
 

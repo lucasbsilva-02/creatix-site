@@ -47,6 +47,10 @@ export interface DissolveUniforms {
   uDzBand: { value: number };
   /** x = y de mundo da base do objeto, y = 1 / altura */
   uDzY: { value: THREE.Vector2 };
+  /** casca de contorno (PLAN-v7 §3): alfa 0..1 da malha em fresnel/arestas acima da frente de preenchimento */
+  uDzShell: { value: number };
+  /** amplitude (unidades locais do objeto) do deslocamento de vértices do hover localizado */
+  uDzHoverAmp: { value: number };
 }
 
 let blank: THREE.Data3DTexture | null = null;
@@ -81,6 +85,8 @@ export function createDissolve(seed = 0): DissolveUniforms {
     uDzFront: { value: 9 },
     uDzBand: { value: 0.05 },
     uDzY: { value: new THREE.Vector2(0, 1) },
+    uDzShell: { value: 0 },
+    uDzHoverAmp: { value: 0 },
   };
 }
 
@@ -135,8 +141,30 @@ uniform vec4 uDzHover;
 uniform float uDzHoverR;
 uniform float uDzMode, uDzFront, uDzBand, uDzHG;
 uniform vec2 uDzY;
+uniform float uDzShell;
 varying vec3 vDzP;
 ${DZ_NOISE_GLSL}
+`;
+
+/** Vertex: o hover localizado desloca os vértices pela normal num disco pequeno em volta do ponto sob o cursor. */
+const VERT_PARS = /* glsl */ `
+uniform vec4 uDzHover;
+uniform float uDzHoverR, uDzHoverAmp;
+uniform mat4 uDzInv;
+varying vec3 vDzP;
+`;
+const VERT_BUMP = /* glsl */ `
+#include <begin_vertex>
+if (uDzHover.w > 0.001) {
+  vec4 dzB = vec4(transformed, 1.0);
+  #ifdef USE_INSTANCING
+  dzB = instanceMatrix * dzB;
+  #endif
+  vec3 dzBl = (uDzInv * (modelMatrix * dzB)).xyz;
+  float dzBd = distance(dzBl, uDzHover.xyz) / max(1e-4, uDzHoverR);
+  float dzBf = 1.0 - smoothstep(0.0, 1.0, dzBd);
+  transformed += normalize(normal) * (uDzHoverAmp * uDzHover.w * dzBf * dzBf);
+}
 `;
 
 const VERT_POS = /* glsl */ `
@@ -151,6 +179,7 @@ const VERT_POS = /* glsl */ `
 
 const FRAG_DISCARD = /* glsl */ `
 float dzEdge = 0.0;
+float dzShellMask = 0.0;
 float dzHov = 0.0;
 bool dzBuild = uDzMode > 0.5;
 if ((dzBuild ? uDzFront < ${(1.06).toFixed(3)} : uDissolve > 0.001) || uDzHover.w > 0.001 || uDzHG > 0.001) {
@@ -160,7 +189,9 @@ if ((dzBuild ? uDzFront < ${(1.06).toFixed(3)} : uDissolve > 0.001) || uDzHover.
       float dzH = clamp((vDzP.y - uDzY.x) * uDzY.y, 0.0, 1.0);
       float dzN = dzNoiseS(dzLp * uDzNoiseK * 2.0, uDzSeed + 2.0) * 0.65 + dzNoiseS(dzLp * uDzNoiseK * 5.3, uDzSeed + 4.0) * 0.35;
       float dzLim = uDzFront - uDzBand * dzN;
-      if (dzH >= dzLim) discard;
+      if (dzH >= dzLim) {
+        DZ_SHELL
+      }
       dzEdge = 1.0 - smoothstep(0.0, uDzBand * 0.7, dzLim - dzH);
     }
   } else if (uDissolve > 0.001) {
@@ -186,6 +217,21 @@ if ((dzBuild ? uDzFront < ${(1.06).toFixed(3)} : uDissolve > 0.001) || uDzHover.
 }
 `;
 
+/** Casca de contorno: acima da frente a malha vira só fresnel/arestas, pontilhada (baixo alfa); some sem casca (sombras). */
+const SHELL_COLOR = /* glsl */ `
+        #ifdef FLAT_SHADED
+        vec3 dzSn = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
+        #else
+        vec3 dzSn = normalize(vNormal);
+        #endif
+        float dzFr = 1.0 - abs(dot(dzSn, normalize(vViewPosition)));
+        float dzEd = length(fwidth(dzSn));
+        float dzMask = max(smoothstep(0.5, 0.92, dzFr), smoothstep(0.05, 0.22, dzEd));
+        float dzRn = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+        if (uDzShell < 0.004 || dzRn >= uDzShell * dzMask * 2.2) discard;
+        dzShellMask = dzMask;
+`;
+
 export function bindDissolve(shader: { uniforms: Record<string, { value: unknown }> }, u: DissolveUniforms) {
   for (const k of Object.keys(u) as (keyof DissolveUniforms)[]) shader.uniforms[k] = u[k] as { value: unknown };
 }
@@ -198,15 +244,16 @@ export function patchDissolve(
 ) {
   bindDissolve(shader, u);
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', `#include <common>\nvarying vec3 vDzP;`)
+    .replace('#include <common>', `#include <common>\n${VERT_PARS}`)
+    .replace('#include <begin_vertex>', VERT_BUMP)
     .replace('#include <project_vertex>', `#include <project_vertex>\n${VERT_POS}`);
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>\n${PARS}`)
-    .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${FRAG_DISCARD}`);
+    .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${FRAG_DISCARD.replace('DZ_SHELL', withEdge ? SHELL_COLOR : 'discard;')}`);
   if (withEdge) {
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
-      `outgoingLight += uDzEdge * dzEdge * 0.22;\noutgoingLight *= 1.0 - 0.15 * dzHov;\n#include <opaque_fragment>`,
+      `outgoingLight += uDzEdge * max(dzEdge, dzShellMask * 1.6) * 0.22;\noutgoingLight *= 1.0 - 0.15 * dzHov;\n#include <opaque_fragment>`,
     );
   }
 }
@@ -214,13 +261,13 @@ export function patchDissolve(
 /** Material padrão com a máscara + o material de profundidade equivalente (sombras que também revelam). */
 export function dissolvable<T extends THREE.MeshStandardMaterial>(mat: T, u: DissolveUniforms) {
   mat.onBeforeCompile = (shader) => patchDissolve(shader, u, true);
-  mat.customProgramCacheKey = () => 'dz-std6';
+  mat.customProgramCacheKey = () => 'dz-std7';
   return mat;
 }
 
 export function dissolveDepthMaterial(u: DissolveUniforms) {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   m.onBeforeCompile = (shader) => patchDissolve(shader, u, false);
-  m.customProgramCacheKey = () => 'dz-depth6';
+  m.customProgramCacheKey = () => 'dz-depth7';
   return m;
 }
