@@ -9,8 +9,8 @@ import {
 } from '../src/three/scrollState';
 import { buildRankVolume, sampleSurface } from '../src/three/sampling';
 import { cloudSet, MATTER_COUNT, MATTER_FORMATIONS } from '../src/three/matter';
-import { buildRibbonPath, headParam, PATH_SAMPLES, ribbonSpecs, writeTime } from '../src/three/ribbon';
-import { INTRO, gradientAt, introSolid } from '../src/three/intro';
+import { buildPhaseTable, FLOW, helixRadius, landingTime, phaseAt, s0, s0Inv, SnakePath, SNAKE_CONTROLS } from '../src/three/ribbon';
+import { INTRO, gradientAt, introDomState, openingRect, sampleMask } from '../src/three/intro';
 import * as THREE from 'three';
 import { cloudSamples, vortexSamples, DUST_COUNT } from '../src/three/dust';
 import { buildSolid, QUALITY } from '../src/three/objects';
@@ -347,45 +347,103 @@ describe('matéria: amostragem genérica', () => {
   });
 });
 
-describe('abertura v4 (partículas)', () => {
-  it('linha do tempo ≈ 8,0 s com a troca para o SVG em 7,0 s', () => {
-    expect(INTRO.handoff).toBe(7.0);
-    expect(INTRO.done).toBeCloseTo(8.0, 6);
-    expect(INTRO.bandStart).toBeGreaterThanOrEqual(1.1);
-    expect(INTRO.writeStart).toBeGreaterThanOrEqual(4.0);
-    expect(INTRO.solidStart).toBeGreaterThanOrEqual(6.3);
-    expect(INTRO.solidEnd).toBeLessThanOrEqual(INTRO.handoff);
-    expect(introSolid(INTRO.solidStart - 0.01)).toBe(0);
-    expect(introSolid(INTRO.solidEnd)).toBe(1);
+describe('abertura v5 (partículas)', () => {
+  it('linha do tempo: P1–P4 em ~5,8 s, brilho 0,5 s depois da logo, FLIP de 1,2 s e entrega em ≈ 9 s', () => {
+    expect(INTRO.landEnd).toBeCloseTo(FLOW.tf + FLOW.spread, 6);
+    expect(INTRO.glintStart - INTRO.shrinkEnd).toBeCloseTo(0.5, 6);
+    expect(INTRO.glintEnd - INTRO.glintStart).toBeCloseTo(0.8, 6);
+    expect(INTRO.flipStart - INTRO.glintEnd).toBeCloseTo(0.3, 6);
+    expect(INTRO.flipEnd - INTRO.flipStart).toBeCloseTo(1.2, 6);
+    expect(INTRO.done).toBeCloseTo(INTRO.flipEnd, 6);
+    expect(INTRO.done).toBeLessThan(9.5);
+    expect(INTRO.holdAt).toBeLessThan(INTRO.landEnd);
+    expect(INTRO.holdAt).toBeGreaterThan(INTRO.landEnd * 0.8);
+    expect(INTRO.holdMax).toBe(6);
   });
-  it('faixas: caminhos finitos terminam sobre a linha-centro do símbolo e as cabeças avançam sem voltar', () => {
-    for (const tier of ['high', 'mobile', 'low'] as const) {
-      const specs = ribbonSpecs(tier);
-      expect(specs.length).toBe(tier === 'low' ? 3 : 4);
-      expect(specs.reduce((a, s) => a + s.share, 0)).toBeCloseTo(1, 9);
-      for (const sp of specs) {
-        const p = buildRibbonPath(sp);
-        expect(p.frames.length).toBe(PATH_SAMPLES * 12);
-        for (const v of p.frames) expect(Number.isFinite(v)).toBe(true);
-        expect(p.ps).toBeGreaterThan(0.5);
-        expect(p.ps).toBeLessThan(1);
-        let prev = -1;
-        for (let t = 0; t <= 8; t += 0.1) {
-          const h = headParam(sp, p.ps, t);
-          expect(h).toBeGreaterThanOrEqual(prev - 1e-9);
-          prev = h;
-        }
-        expect(headParam(sp, p.ps, sp.tEnd)).toBeCloseTo(1, 6);
-        // pouso: a escrita cobre c de cStart a 1 dentro de [tMid, tEnd]
-        expect(writeTime(sp, 0)).toBeCloseTo(sp.tMid, 3);
-        expect(writeTime(sp, 1)).toBeCloseTo(sp.tEnd, 3);
-      }
+  it('estado do DOM: lockup plano só depois do pouso, brilho ≤ 0,3 de opacidade, FLIP de 0 a 1', () => {
+    expect(introDomState(INTRO.landEnd - 0.2).lockup).toBe(0);
+    expect(introDomState(INTRO.solidFadeEnd).lockup).toBe(1);
+    expect(introDomState(INTRO.glintStart - 0.01).glint).toBe(-1);
+    expect(introDomState(INTRO.glintStart + 0.4).glint).toBeCloseTo(0.5, 6);
+    expect(introDomState(INTRO.flipStart).flip).toBe(0);
+    expect(introDomState(INTRO.flipEnd).flip).toBe(1);
+    let prev = -1;
+    for (let t = INTRO.flipStart; t <= INTRO.flipEnd; t += 0.02) { const f = introDomState(t).flip; expect(f).toBeGreaterThanOrEqual(prev); prev = f; }
+    expect(introDomState(0).shrink).toBe(1);
+    expect(introDomState(INTRO.shrinkEnd).shrink).toBeCloseTo(0, 6);
+  });
+  it('retângulo de abertura: maior que o do hero, centrado e dentro da viewport', () => {
+    for (const [vw, vh, hw] of [[1440, 900, 560], [390, 844, 304], [1920, 1080, 560]]) {
+      const hero = { x: 100, y: 120, w: hw, h: (hw * 290) / 1451 };
+      const r = openingRect(hero, vw, vh);
+      expect(r.w).toBeGreaterThanOrEqual(hero.w);
+      expect(r.w).toBeLessThanOrEqual(vw * 0.88 + 1e-6);
+      expect(r.w / r.h).toBeCloseTo(hero.w / hero.h, 6);
+      expect(r.x + r.w / 2).toBeCloseTo(vw / 2, 6);
+      expect(r.y + r.h / 2).toBeCloseTo(vh / 2, 6);
     }
   });
-  it('a faixa principal é a mais densa; as secundárias são mais finas', () => {
-    const [main, ...rest] = ribbonSpecs('high');
-    expect(main.share).toBeGreaterThan(0.45);
-    for (const r of rest) { expect(r.halfWidth).toBeLessThan(main.halfWidth); expect(r.share).toBeLessThan(main.share); }
+  it('fluxo: σ(t) é monotônico e contínuo para toda partícula (sem inversão), de 0 a 1', () => {
+    expect(s0(-10)).toBe(0);
+    expect(s0(FLOW.tf)).toBe(1);
+    for (const delta of [0, 0.5, 1, 2]) {
+      let prev = s0(-delta);
+      for (let t = 0.01; t <= FLOW.tf + FLOW.spread + 0.5; t += 0.01) {
+        const v = s0(t - delta);
+        expect(v).toBeGreaterThanOrEqual(prev - 1e-9);
+        expect(v - prev).toBeLessThan(0.02);
+        prev = v;
+      }
+    }
+    // a bisseção inverte o perfil
+    expect(s0(s0Inv(0.6))).toBeCloseTo(0.6, 3);
+  });
+  it('serpente: spline contínuo, termina no destino e a hélice aperta ao longo do trajeto', () => {
+    const ctrl = SNAKE_CONTROLS.map((p, i, a) => (i === a.length - 1 ? { x: 720, y: 450 } : { x: p.x * 1440, y: p.y * 900 }));
+    const path = new SnakePath(ctrl);
+    const out = { x: 0, y: 0, tx: 0, ty: 0 };
+    path.at(1, out);
+    expect(out.x).toBeCloseTo(720, 0);
+    expect(out.y).toBeCloseTo(450, 0);
+    // a lateral direita é percorrida antes de a curva chegar ao centro (x máximo no meio do trajeto)
+    let maxX = 0, at = 0;
+    for (let s = 0; s <= 1; s += 0.01) { path.at(s, out); if (out.x > maxX) { maxX = out.x; at = s; } }
+    expect(maxX).toBeGreaterThan(1440 * 0.88);
+    expect(at).toBeGreaterThan(0.3);
+    expect(at).toBeLessThan(0.7);
+    let prevStep = 0;
+    let px = ctrl[0].x, py = ctrl[0].y;
+    path.at(0, out); px = out.x; py = out.y;
+    for (let s = 0.01; s <= 1; s += 0.01) {
+      path.at(s, out);
+      const step = Math.hypot(out.x - px, out.y - py);
+      expect(step).toBeGreaterThan(0);
+      if (prevStep) expect(step / prevStep).toBeLessThan(1.6);
+      prevStep = step; px = out.x; py = out.y;
+    }
+    expect(helixRadius(1)).toBeLessThan(helixRadius(0) * 0.3);
+    const tab = buildPhaseTable(path.length / 900);
+    expect(phaseAt(tab, 1)).toBeGreaterThan(phaseAt(tab, 0.5));
+  });
+  it('pouso por ordem: a fração 0,85 chega antes do fim e o gate fica dentro da formação', () => {
+    expect(landingTime(0)).toBeLessThan(landingTime(0.5));
+    expect(landingTime(0.5)).toBeLessThan(landingTime(1));
+    expect(landingTime(1)).toBeLessThanOrEqual(INTRO.landEnd + 1e-6);
+  });
+  it('amostragem de máscara: só dentro da forma e sem repetir pixels', () => {
+    const w = 40, h = 10;
+    const mask = new Uint8Array(w * h);
+    for (let y = 2; y < 8; y++) for (let x = 10; x < 30; x++) mask[y * w + x] = 255;
+    let seed = 7;
+    const rng = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const s = sampleMask(mask, w, 50, rng);
+    const seen = new Set<number>();
+    for (let i = 0; i < 50; i++) {
+      expect(s.x[i]).toBeGreaterThanOrEqual(10); expect(s.x[i]).toBeLessThan(30);
+      expect(s.y[i]).toBeGreaterThanOrEqual(2); expect(s.y[i]).toBeLessThan(8);
+      seen.add(Math.floor(s.y[i]) * w + Math.floor(s.x[i]));
+    }
+    expect(seen.size).toBe(50);
   });
   it('gradiente oficial em sRGB 0..1', () => {
     const c = gradientAt(100, 150);

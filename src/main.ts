@@ -374,7 +374,7 @@ function setupSkipLink() {
     if (!root.classList.contains('intro')) return go();
     const started = performance.now();
     const wait = () => {
-      if (!root.classList.contains('intro') || performance.now() - started > 16000) return go();
+      if (!root.classList.contains('intro') || performance.now() - started > 27000) return go();
       requestAnimationFrame(wait);
     };
     wait();
