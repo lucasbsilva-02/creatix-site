@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Creatix | objetos 3D isolados (somente dev, trilha B2)</title>
+    <style>
+      :root { --c-base: #351324; --scene-scheme: dark; --scene-object: #cf9ab0; --scene-object-2: #9c5675; --scene-accent-a: #f04d4d; --scene-accent-b: #e6007e; --scene-key: #ffede3; --scene-rim: #ffd3db; --scene-fill: #e88aa6; --scene-dust: #f7dce5; }
+      html { background: var(--c-base); }
+      body { margin: 0; overflow: hidden; }
+      canvas { display: block; width: 100vw; height: 100vh; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <script type="module">
+      /* Renderiza um objeto sólido isolado com as mesmas luzes/ambiente/câmera da cena.
+         Parâmetros: ?id=software&tier=high&theme=02&fill=0.9&hl=2&t=0&yaw=0 */
+      import * as THREE from 'three';
+      import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+      import '/src/theme/themes.css';
+      import { buildSolid, QUALITY, drawCalls, triangleCount } from '/src/three/objects.ts';
+      import { LightRig, readSceneColors } from '/src/three/lighting.ts';
+      import { fitPointsToRect } from '/src/three/fit.ts';
+
+      const P = new URLSearchParams(location.search);
+      const id = P.get('id') ?? 'software';
+      const tier = P.get('tier') ?? 'high';
+      if (P.get('theme')) document.documentElement.dataset.theme = P.get('theme');
+      const fill = Number(P.get('fill') ?? 0.8);
+      const canvas = document.getElementById('c');
+      const W = innerWidth, H = innerHeight;
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+      renderer.setPixelRatio(1);
+      renderer.setSize(W, H, false);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(35, W / H, 0.1, 100);
+      camera.position.set(0, 0, 10);
+      const world = new THREE.Group();
+      scene.add(world);
+      const rig = new LightRig({ shadowSize: tier === 'mobile' ? 512 : 1024 });
+      scene.add(rig.group);
+      if (P.get('noshadow')) rig.key.castShadow = false;
+      const pm = new THREE.PMREMGenerator(renderer);
+      scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+      const colors = () => readSceneColors();
+      let cols = colors();
+      scene.environmentIntensity = cols.scheme === 'light' ? 0.3 : 0.2;
+      renderer.setClearColor(cols.base, 1);
+      rig.setColors(cols);
+      const solid = buildSolid(id, QUALITY[tier], true);
+      world.add(solid.pivot);
+      solid.setColors(cols);
+      if (P.get('hl')) solid.setHighlight?.(Number(P.get('hl')));
+
+      function render() {
+        const px = Number(P.get('panx') ?? 0), py = Number(P.get('pany') ?? 0);
+        const rect = { x: W * (1 - fill) / 2, y: H * (1 - fill) / 2, w: W * fill, h: H * fill };
+        const fit = fitPointsToRect(solid.hull, rect, { w: W, h: H }, { fov: 35, z: 10 });
+        solid.pivot.position.set(fit.position.x + px, fit.position.y + py, fit.position.z);
+        solid.pivot.scale.setScalar(fit.scale);
+        const t = Number(P.get('t') ?? 0);
+        solid.update(0.5, t, false);
+        for (let i = 0; i < 40; i++) solid.update(0.05, t, false);
+        if (P.get('yaw')) solid.group.rotation.y += Number(P.get('yaw'));
+        if (P.get('pitch')) solid.group.rotation.x += Number(P.get('pitch'));
+        solid.dz.uDissolve.value = Number(P.get('dz') ?? 0);
+        solid.dz.uDzCenter.value.copy(solid.pivot.position);
+        solid.dz.uDzInvR.value = 1 / (solid.radius * fit.scale);
+        world.updateMatrixWorld(true);
+        rig.aim(solid.pivot.position.clone(), solid.radius * fit.scale, 0, 0.35);
+        renderer.render(scene, camera);
+      }
+      window.__solo = {
+        render,
+        stats: () => ({ calls: drawCalls(solid.pivot), tris: triangleCount(solid.pivot), parts: solid.parts.length, radius: solid.radius, surfaceTris: solid.surface.getAttribute('position').count / 3, info: { ...renderer.info.render } }),
+        setHighlight: (n) => solid.setHighlight?.(n),
+        setTheme: (t) => { document.documentElement.dataset.theme = t; cols = colors(); renderer.setClearColor(cols.base, 1); scene.environmentIntensity = cols.scheme === 'light' ? 0.3 : 0.2; rig.setColors(cols); solid.setColors(cols); },
+      };
+      render();
+      window.__ready = true;
+    </script>
+  </body>
+</html>
