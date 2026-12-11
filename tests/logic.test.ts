@@ -4,9 +4,14 @@ import {
   type CamParams, type Rect, type Viewport,
 } from '../src/three/fit';
 import {
-  dissolveFor, dustAlpha, dustPair, FORMATIONS, logoDissolve, logoVolume, STATE_COUNT, STATE_FORMATION,
-  STATE_OBJECT, stateFromScroll, type Anchor,
+  dissolveFor, dustAlpha, dustPair, finishFor, FORMATIONS, logoDissolve, logoVolume, PHASE, solidArriving, solidLeaving,
+  STATE_COUNT, STATE_FORMATION, STATE_OBJECT, stateFromScroll, stepSpring, transitionAt, type Anchor,
 } from '../src/three/scrollState';
+import { buildRankVolume, sampleSurface } from '../src/three/sampling';
+import { cloudSet, MATTER_COUNT, MATTER_FORMATIONS } from '../src/three/matter';
+import { buildRibbonPath, headParam, PATH_SAMPLES, ribbonSpecs, writeTime } from '../src/three/ribbon';
+import { INTRO, gradientAt, introSolid } from '../src/three/intro';
+import * as THREE from 'three';
 import { cloudSamples, vortexSamples, DUST_COUNT } from '../src/three/dust';
 import { buildSolid, QUALITY } from '../src/three/objects';
 import { buildLogoGeometry, centerlinePointAt, flattenPath, LOGO_W, symbolPathBounds } from '../src/three/logo3d';
@@ -111,7 +116,9 @@ describe('poeira', () => {
   it('visível nos estados de nuvem 2 e 9 e no pico das transições', () => {
     expect(dustAlpha(2)).toBeGreaterThan(0.2);
     expect(dustAlpha(9)).toBeGreaterThan(0.2);
-    expect(dustAlpha(3.5)).toBeGreaterThan(0.5);
+    expect(dustAlpha(3.5)).toBeGreaterThan(0.2);
+    // a matéria carrega a transformação: a poeira é bem mais discreta que na v3 (pico 0,85)
+    expect(dustAlpha(3.5)).toBeLessThan(0.4);
   });
   it('contagens por tier', () => {
     expect(DUST_COUNT).toEqual({ high: 14000, mobile: 6000, low: 3000 });
@@ -184,4 +191,204 @@ describe('formações', () => {
       o.dispose();
     });
   }
+});
+
+describe('plateau e mola (v4)', () => {
+  const anchors: Anchor[] = [{ state: 0, scroll: 0 }, { state: 1, scroll: 1000 }];
+  it('platô em smoothstep(0.08, 0.92): ~0 e ~1 nas pontas, meio no meio', () => {
+    expect(stateFromScroll(60, anchors)).toBeLessThan(0.01);
+    expect(stateFromScroll(940, anchors)).toBeGreaterThan(0.99);
+    expect(stateFromScroll(500, anchors)).toBeCloseTo(0.5, 6);
+    // a transformação ocupa 84% do vão (v3: 76%)
+    expect(stateFromScroll(100, anchors)).toBeGreaterThan(0.001);
+  });
+  it('mola criticamente amortecida: sem overshoot e meia-vida ≈ 0,18 s', () => {
+    const sp = { x: 0, v: 0 };
+    let maxX = 0, tHalf = -1;
+    for (let i = 1; i <= 600; i++) {
+      stepSpring(sp, 1, 1 / 120);
+      maxX = Math.max(maxX, sp.x);
+      if (tHalf < 0 && sp.x >= 0.5) tHalf = i / 120;
+    }
+    expect(maxX).toBeLessThanOrEqual(1 + 1e-9);
+    expect(sp.x).toBe(1);
+    expect(tHalf).toBeGreaterThan(0.1);
+    expect(tHalf).toBeLessThan(0.3);
+  });
+  it('mola é estável com dt grande e acelera em saltos de âncora (> 1,5 estados)', () => {
+    const a = { x: 0, v: 0 }, b = { x: 0, v: 0 };
+    stepSpring(a, 1, 0.5);
+    expect(Number.isFinite(a.x)).toBe(true);
+    // fração percorrida em 0,18 s: salto grande > salto pequeno
+    const frac = (d: number) => { const s = { x: 0, v: 0 }; for (let i = 0; i < 18; i++) stepSpring(s, d, 0.01); return s.x / d; };
+    expect(frac(8)).toBeGreaterThan(frac(1) + 0.05);
+    stepSpring(b, 0, 0.016);
+    expect(b.x).toBe(0);
+  });
+});
+
+describe('fases da transição (v4)', () => {
+  it('janelas do PLAN-v4 §3', () => {
+    expect(PHASE.release).toEqual([0, 0.3]);
+    expect(PHASE.migrate).toEqual([0.25, 0.55]);
+    expect(PHASE.contour).toEqual([0.5, 0.7]);
+    expect(PHASE.fill).toEqual([0.62, 0.85]);
+    expect(PHASE.solidify).toEqual([0.8, 0.95]);
+    expect(PHASE.finish).toEqual([0.9, 1]);
+  });
+  it('malha que sai some na fase soltar; a que chega solidifica depois do preenchimento', () => {
+    expect(solidLeaving(0)).toBe(1);
+    expect(solidLeaving(0.3)).toBe(0);
+    expect(solidArriving(0.79)).toBe(0);
+    expect(solidArriving(0.95)).toBe(1);
+    for (const home of [3, 4, 5, 6, 7, 8]) {
+      expect(dissolveFor(home, home)).toBe(0);
+      expect(dissolveFor(home, home + 0.4)).toBe(1);
+      expect(dissolveFor(home, home - 0.4)).toBe(1);
+      expect(dissolveFor(home, home - 1)).toBe(1);
+      // contínua e monotônica na saída e na chegada
+      let prev = 0;
+      for (let i = 0; i <= 40; i++) {
+        const v = dissolveFor(home, home + i / 40);
+        expect(v).toBeGreaterThanOrEqual(prev - 1e-9);
+        prev = v;
+      }
+      prev = 1;
+      for (let i = 0; i <= 40; i++) {
+        const v = dissolveFor(home, home - 1 + i / 40);
+        expect(v).toBeLessThanOrEqual(prev + 1e-9);
+        prev = v;
+      }
+    }
+  });
+  it('acabamento (env/sombras) segue a solidez', () => {
+    expect(finishFor(4, 4)).toBe(1);
+    expect(finishFor(4, 3.5)).toBe(0);
+    expect(finishFor(4, 3.97)).toBeGreaterThan(0.5);
+    expect(finishFor(4, 4.5)).toBe(0);
+  });
+  it('transitionAt: pares coerentes e "none" em logo→logo e nuvem→nuvem', () => {
+    expect(transitionAt(0.5).none).toBe(true);
+    expect(transitionAt(9.5).none).toBe(true);
+    const t = transitionAt(3.25);
+    expect(t.from).toBe('software');
+    expect(t.to).toBe('ia');
+    expect(t.m).toBeCloseTo(0.25, 9);
+    for (const f of [transitionAt(1.5), transitionAt(2.5), transitionAt(8.5), transitionAt(10.5)]) expect(MATTER_FORMATIONS).toContain(f.from);
+  });
+  it('estados de repouso: nenhuma partícula (m = 0 ou 1) e o objeto da âncora é o da fase', () => {
+    for (let n = 0; n < STATE_COUNT; n++) {
+      const t = transitionAt(n);
+      expect(t.m === 0 || t.m === 1 || n === STATE_COUNT - 1).toBe(true);
+    }
+  });
+});
+
+describe('matéria: amostragem genérica', () => {
+  const box = () => new THREE.BoxGeometry(2, 1, 1);
+  it('contagens por tier', () => {
+    expect(MATTER_COUNT).toEqual({ high: 90000, mobile: 36000, low: 16000 });
+    expect(MATTER_FORMATIONS).toContain('cloud');
+  });
+  it('22% sobre arestas vivas (rank ≈ 0) e o resto por área com rank em [0,1]', () => {
+    const set = sampleSurface(box(), 4000, 1);
+    expect(set.count).toBe(4000);
+    expect(set.edgeShare).toBeCloseTo(0.22, 2);
+    const low = Array.from(set.rank).filter((r) => r < 0.04).length;
+    expect(low / 4000).toBeGreaterThan(0.2);
+    for (const r of set.rank) { expect(r).toBeGreaterThanOrEqual(0); expect(r).toBeLessThanOrEqual(1); }
+    // normais unitárias
+    for (let i = 0; i < 200; i++) expect(Math.hypot(set.nrm[i * 3], set.nrm[i * 3 + 1], set.nrm[i * 3 + 2])).toBeCloseTo(1, 3);
+  });
+  it('amostras ficam na superfície (caixa) e o rank cresce com a distância à aresta', () => {
+    const set = sampleSurface(box(), 6000, 2);
+    let n = 0, sumNear = 0, cntNear = 0, sumFar = 0, cntFar = 0;
+    for (let i = 0; i < set.count; i++) {
+      const x = Math.abs(set.pos[i * 3]), y = Math.abs(set.pos[i * 3 + 1]), z = Math.abs(set.pos[i * 3 + 2]);
+      const onFace = Math.abs(x - 1) < 1e-4 || Math.abs(y - 0.5) < 1e-4 || Math.abs(z - 0.5) < 1e-4;
+      if (!onFace) n++;
+      // face frontal (+z): distância ao contorno
+      if (Math.abs(z - 0.5) < 1e-4) {
+        const d = Math.min(1 - x, 0.5 - y);
+        if (d < 0.08) { sumNear += set.rank[i]; cntNear++; }
+        if (d > 0.3) { sumFar += set.rank[i]; cntFar++; }
+      }
+    }
+    expect(n).toBe(0);
+    expect(sumFar / cntFar).toBeGreaterThan(sumNear / cntNear + 0.2);
+  });
+  it('geometria arredondada (sem arestas a 25°) afrouxa o ângulo e ainda acha contorno', () => {
+    const sph = new THREE.CapsuleGeometry(0.5, 1, 6, 16);
+    const set = sampleSurface(sph, 3000, 3);
+    expect(Number.isFinite(set.radius)).toBe(true);
+    expect(set.edgeAngle).toBeLessThanOrEqual(25);
+  });
+  it('lê o atributo role e calcula normais quando faltam', () => {
+    const g = new THREE.BoxGeometry(1, 1, 1).toNonIndexed();
+    g.deleteAttribute('normal');
+    g.deleteAttribute('uv');
+    const role = new Float32Array(g.getAttribute('position').count).fill(2);
+    g.setAttribute('role', new THREE.BufferAttribute(role, 1));
+    const set = sampleSurface(g, 500, 4);
+    expect(Array.from(set.role).every((r) => r === 2)).toBe(true);
+    expect(Math.hypot(set.nrm[0], set.nrm[1], set.nrm[2])).toBeCloseTo(1, 3);
+  });
+  it('volume de rank 3D: valores em [0,255] e arestas mais baixas que o interior', () => {
+    const set = sampleSurface(box(), 8000, 5);
+    const vol = buildRankVolume(set, 16);
+    const data = vol.tex.image.data as Uint8Array;
+    expect(data.length).toBe(16 * 16 * 16);
+    expect(Math.min(...data)).toBeLessThan(40);
+    expect(Math.max(...data)).toBeGreaterThan(200);
+  });
+  it('nuvem: amostras em [-0.5,0.5]³', () => {
+    const c = cloudSet(1000);
+    for (const v of c.pos) expect(Math.abs(v)).toBeLessThanOrEqual(0.5);
+  });
+});
+
+describe('abertura v4 (partículas)', () => {
+  it('linha do tempo ≈ 8,0 s com a troca para o SVG em 7,0 s', () => {
+    expect(INTRO.handoff).toBe(7.0);
+    expect(INTRO.done).toBeCloseTo(8.0, 6);
+    expect(INTRO.bandStart).toBeGreaterThanOrEqual(1.1);
+    expect(INTRO.writeStart).toBeGreaterThanOrEqual(4.0);
+    expect(INTRO.solidStart).toBeGreaterThanOrEqual(6.3);
+    expect(INTRO.solidEnd).toBeLessThanOrEqual(INTRO.handoff);
+    expect(introSolid(INTRO.solidStart - 0.01)).toBe(0);
+    expect(introSolid(INTRO.solidEnd)).toBe(1);
+  });
+  it('faixas: caminhos finitos terminam sobre a linha-centro do símbolo e as cabeças avançam sem voltar', () => {
+    for (const tier of ['high', 'mobile', 'low'] as const) {
+      const specs = ribbonSpecs(tier);
+      expect(specs.length).toBe(tier === 'low' ? 3 : 4);
+      expect(specs.reduce((a, s) => a + s.share, 0)).toBeCloseTo(1, 9);
+      for (const sp of specs) {
+        const p = buildRibbonPath(sp);
+        expect(p.frames.length).toBe(PATH_SAMPLES * 12);
+        for (const v of p.frames) expect(Number.isFinite(v)).toBe(true);
+        expect(p.ps).toBeGreaterThan(0.5);
+        expect(p.ps).toBeLessThan(1);
+        let prev = -1;
+        for (let t = 0; t <= 8; t += 0.1) {
+          const h = headParam(sp, p.ps, t);
+          expect(h).toBeGreaterThanOrEqual(prev - 1e-9);
+          prev = h;
+        }
+        expect(headParam(sp, p.ps, sp.tEnd)).toBeCloseTo(1, 6);
+        // pouso: a escrita cobre c de cStart a 1 dentro de [tMid, tEnd]
+        expect(writeTime(sp, 0)).toBeCloseTo(sp.tMid, 3);
+        expect(writeTime(sp, 1)).toBeCloseTo(sp.tEnd, 3);
+      }
+    }
+  });
+  it('a faixa principal é a mais densa; as secundárias são mais finas', () => {
+    const [main, ...rest] = ribbonSpecs('high');
+    expect(main.share).toBeGreaterThan(0.45);
+    for (const r of rest) { expect(r.halfWidth).toBeLessThan(main.halfWidth); expect(r.share).toBeLessThan(main.share); }
+  });
+  it('gradiente oficial em sRGB 0..1', () => {
+    const c = gradientAt(100, 150);
+    for (const v of c) { expect(v).toBeGreaterThanOrEqual(0); expect(v).toBeLessThanOrEqual(1); }
+  });
 });

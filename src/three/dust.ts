@@ -65,7 +65,7 @@ export class Dust {
     this.material = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
       uniforms: {
         uData: { value: this.tex },
         uSide: { value: this.side },
@@ -77,13 +77,14 @@ export class Dust {
         uGain: { value: 0.6 },
         uSpin: { value: 0 },
         uSize: { value: 1 },
+        uPx: { value: 1 },
         uReduced: { value: 0 },
         uColor: { value: new THREE.Color('#F7DCE5') },
         uM: { value: this.matrices },
       },
       vertexShader: /* glsl */ `
         uniform sampler2D uData;
-        uniform float uSide, uMix, uTime, uAlpha, uGain, uSpin, uSize, uReduced;
+        uniform float uSide, uMix, uTime, uAlpha, uGain, uSpin, uSize, uReduced, uPx;
         uniform int uFrom, uTo;
         uniform mat4 uM[${FORMATIONS.length}];
         attribute vec2 aRef;
@@ -109,7 +110,7 @@ export class Dust {
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           gl_Position = projectionMatrix * mv;
           float near = clamp(9.0 / max(-mv.z, 1.0), 0.75, 1.3);
-          gl_PointSize = mix(1.2, 2.4, aRand.y) * near * uSize;
+          gl_PointSize = mix(1.0, 1.9, aRand.y) * near * uSize * uPx;
           vA = uAlpha * uGain * (0.45 + 0.55 * aRand.w);
         }
       `,
@@ -168,9 +169,8 @@ export class Dust {
   setColors(c: SceneColors) {
     const light = c.scheme === 'light';
     this.material.uniforms.uColor.value.copy(c.dust);
-    this.material.blending = light ? THREE.NormalBlending : THREE.AdditiveBlending;
-    this.material.uniforms.uGain.value = light ? 0.85 : 0.6;
-    this.material.needsUpdate = true;
+    // mais sutil que na v3: a matéria (matter.ts) carrega a transformação; a poeira é só um véu
+    this.material.uniforms.uGain.value = light ? 0.7 : 0.5;
   }
 
   dispose() {
