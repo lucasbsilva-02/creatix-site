@@ -210,7 +210,6 @@ export class Experience {
     this.scene.add(this.rig.group);
 
     // (o ambiente de estúdio pré-filtrado é uma tarefa crítica do pré-carregamento: ver registerPreload)
-    this.scene.environmentIntensity = 0.2;
 
     // --- logo -------------------------------------------------------------------------------------
     this.logoGeo = buildLogoGeometry({ bevelSegments: this.tier.bevel, tolerance: this.tier.tol });
@@ -496,7 +495,6 @@ export class Experience {
     this.logoDz.uDzEdge.value.copy(this.colors.accentB);
     this.ribbonShared.uKeyColor.value.copy(this.colors.key);
     this.ribbonShared.uFillColor.value.copy(this.colors.fill);
-    this.scene.environmentIntensity = this.colors.scheme === 'light' ? 0.3 : 0.2;
     this.dirty = true;
   }
 
@@ -803,6 +801,8 @@ export class Experience {
       o.pivot.scale.setScalar(fit.scale);
       o.pivot.rotation.set(fw.pitch, fw.yaw, 0);
       o.update(dt, this.time, reduced);
+      // elos: o B entra girado e assenta entrelaçado conforme o estado 8 se aproxima (1 no platô e depois)
+      if (id === 'modelos') o.setProgress?.(inIntro ? 0 : smoothstep(7.2, 8, s), reduced);
       this.applyParallax(o);
       this.fitScale.set(id, fit.scale);
       o.dz.uDzCenter.value.copy(o.pivot.position);

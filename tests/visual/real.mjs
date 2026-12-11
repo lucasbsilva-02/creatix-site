@@ -45,7 +45,13 @@ for (const f of [0.35, 0.5, 0.62, 0.74, 0.85, 0.95, 1.0]) {
   await page.evaluate((y) => window.scrollTo(0, y), y2 + (y3 - y2) * f); await settle();
   await page.screenshot({ path: `${OUT}/${prefix}-build-${k++}.png` });
 }
-await page.waitForTimeout(200); await settle();
+const y7 = await scrollForState(7), y8 = await scrollForState(8);
+k = 0;
+for (const f of [0.5, 0.65, 0.8, 0.9, 1.0]) {
+  await page.evaluate((y) => window.scrollTo(0, y), y7 + (y8 - y7) * f); await settle(); await settle();
+  await page.screenshot({ path: `${OUT}/${prefix}-links-${k++}.png` });
+}
+await page.evaluate((y) => window.scrollTo(0, y), y3); await settle(); await settle();
 const bb = await page.evaluate(() => window.__creatixScene.debugBounds().find((x) => x.id !== 'logo')?.bounds);
 out.state3 = { state: await page.evaluate(() => window.__creatixScene.info().state), bounds: bb && { x: Math.round(bb.x), y: Math.round(bb.y), w: Math.round(bb.w), h: Math.round(bb.h) } };
 if (bb && W > 700) {
