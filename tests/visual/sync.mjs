@@ -176,9 +176,10 @@ if (parts.has('hover')) {
       await page.mouse.move(targets[0].x, targets[0].y, { steps: 2 });
       await adv(0.7);
       let flicker = 0, prev = (await info()).h.S;
-      const c = clip;
+      const bb = await page.evaluate(() => window.__creatixScene.debugBounds().find((x) => x.id !== 'logo')?.bounds);
+      const c = bb ? { x: bb.x, width: bb.w } : clip;
       for (let k = 0; k <= 12; k++) {
-        await page.mouse.move(c.x + (c.width * (0.25 + 0.5 * k / 12)), targets[0].y);
+        await page.mouse.move(c.x + (c.width * (0.3 + 0.4 * k / 12)), targets[0].y);
         await adv(0.1);
         const S = (await info()).h.S;
         if (S < prev - 0.05) flicker++;
@@ -195,12 +196,37 @@ if (parts.has('hover')) {
   console.log('hover:', JSON.stringify(hov, null, 1));
 }
 
+/* ------------------------------------------------------------------------------------------ toque (pulso) */
+if (parts.has('tap')) {
+  const adv = (sec) => page.evaluate((sec) => { for (let t = 0; t < sec - 1e-9; t += 1 / 30) window.__creatixScene.step(1 / 30); }, sec);
+  const tap = {};
+  for (const id of IDS) {
+    const C = yWhere(id, (t) => t.pForm >= 0.999 && t.pFrag <= 0.001, 'mid');
+    if (C == null) continue;
+    await go(C); await settle(4);
+    const pts = await page.evaluate((id) => window.__creatixScene.hoverPoints(id), id);
+    const p = pts.find((q) => q.x > 0 && q.x < W && q.y > 0 && q.y < H);
+    if (!p) { tap[id] = 'sem ponto visível'; continue; }
+    const clip = await stageClip(id);
+    await page.evaluate(([x, y]) => window.__creatixScene.tap(x, y), [p.x, p.y]);
+    await adv(0.4); const up = await page.evaluate(() => window.__creatixScene.hoverInfo().S); await shot(`sync-${tag}-${id}-tap-0up`, clip);
+    await adv(0.5); const hold = await page.evaluate(() => window.__creatixScene.hoverInfo().S); await shot(`sync-${tag}-${id}-tap-1hold`, clip);
+    await adv(1.3); const down = await page.evaluate(() => window.__creatixScene.hoverInfo().S); await shot(`sync-${tag}-${id}-tap-2down`, clip);
+    await adv(0.6);
+    tap[id] = { up: +up.toFixed(2), hold: +hold.toFixed(2), down: +down.toFixed(2), end: await page.evaluate(() => window.__creatixScene.hoverInfo().S) };
+  }
+  result.tap = tap;
+  console.log('toque:', JSON.stringify(tap));
+}
+
 /* ------------------------------------------------------------------------------------------------- logo */
 if (parts.has('logo')) {
   const y1 = Math.round(await page.evaluate(([read]) => {
     const t = document.querySelector('section[data-state="1"] h2.title');
     return t.getBoundingClientRect().top + scrollY - read * innerHeight;
   }, [TL.read]));
+  await go(0);
+  await settle(24);
   const rows = [];
   const step = 10;
   for (let y = 0; y <= y1 + 2.4 * vh; y += step) {
@@ -218,6 +244,7 @@ if (parts.has('logo')) {
     if (rows[i].y <= y1 && rows[i].logo && rows[i - 1].logo) d.push(Math.hypot(rows[i].logo.cx - rows[i - 1].logo.cx, rows[i].logo.cy - rows[i - 1].logo.cy));
     if (rows[i].logo && rows[i - 1].logo) dd.push(Math.hypot(rows[i].logo.cx - rows[i - 1].logo.cx, rows[i].logo.cy - rows[i - 1].logo.cy));
   }
+  console.log('linhas com logo:', rows.filter((r) => r.logo).length, 'de', rows.length, JSON.stringify(rows.slice(0, 3)));
   const sd = [...d].sort((a, b) => a - b), med = sd[Math.floor(sd.length / 2)];
   // sem os 8% extremos do vão (partida e chegada suaves por construção)
   const k = Math.max(1, Math.round(d.length * 0.08));
