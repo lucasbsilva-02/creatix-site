@@ -82,7 +82,19 @@ export interface RigOptions {
 }
 
 /** Intensidade do ambiente (reflexos de estúdio): baixa no escuro, um pouco maior no claro (PLAN-v5 §6). */
-export const ENV_INTENSITY = { dark: 0.28, light: 0.38 } as const;
+export const ENV_INTENSITY = { dark: 0.2, light: 0.22 } as const;
+
+/**
+ * Luz dramática da marca (PLAN-v6 §6): a cor está na luz, não nos materiais. Key coral (accentA do tema) com no
+ * máximo ~10% de branco, rim magenta (accentB) puro, kicker magenta fraco do lado oposto e fill mínimo coral.
+ * Intensidades e misturas ficam aqui para ajuste (e para o dev/objects-solo).
+ */
+export const LIGHT_TUNING = {
+  dark: { key: 9, rim: 12, kick: 0.5, fill: 0.02, hemi: 0 },
+  light: { key: 7.5, rim: 8, kick: 0.4, fill: 0.04, hemi: 0.01 },
+  keyWhite: 0.45,
+  fillMix: 0.5,
+} as const;
 
 const WHITE = new THREE.Color(1, 1, 1);
 
@@ -95,14 +107,16 @@ export class LightRig {
   readonly group = new THREE.Group();
   readonly key = new THREE.SpotLight(0xffffff, 5.2, 0, 0.3, 0.35, 0);
   readonly rim = new THREE.DirectionalLight(0xffffff, 1.5);
+  /** kicker magenta fraco do lado oposto ao rim (separação em dois tons); sem sombra */
+  readonly kick = new THREE.DirectionalLight(0xffffff, 0.8);
   readonly fill = new THREE.DirectionalLight(0xffffff, 0.1);
-  readonly hemi = new THREE.HemisphereLight(0xffffff, 0xffffff, 0.025);
+  readonly hemi = new THREE.HemisphereLight(0xffffff, 0xffffff, 0.01);
   /** intensidade do ambiente do tema atual; aplicada à cena antes de cada desenho (ver ensureEnvironment) */
   envIntensity: number = ENV_INTENSITY.dark;
   private keyDir = new THREE.Vector3();
 
   constructor(opts: RigOptions) {
-    this.group.add(this.key, this.key.target, this.rim, this.rim.target, this.fill, this.fill.target, this.hemi);
+    this.group.add(this.key, this.key.target, this.rim, this.rim.target, this.kick, this.kick.target, this.fill, this.fill.target, this.hemi);
     if (opts.shadowSize > 0) {
       const size = opts.shadowSize >= 1024 ? 2048 : opts.shadowSize;
       this.key.castShadow = true;
@@ -122,17 +136,19 @@ export class LightRig {
 
   setColors(c: SceneColors) {
     const light = c.scheme === 'light';
-    // dessatura em direção ao branco: key bem pouco tingida, fill um pouco mais; o rim mantém a cor do tema
-    this.key.color.copy(c.key).lerp(WHITE, 0.4);
-    this.rim.color.copy(c.rim).lerp(WHITE, 0.2);
-    this.fill.color.copy(c.fill).lerp(WHITE, 0.45);
-    this.hemi.color.copy(c.fill).lerp(c.key, 0.35).lerp(WHITE, 0.4);
-    this.hemi.groundColor.copy(c.object2).multiplyScalar(0.3);
-    // esquema claro: o fundo reflete mais luz, então a luz ambiente sobe um pouco e o rim desce
-    this.hemi.intensity = light ? 0.1 : 0.025;
-    this.fill.intensity = light ? 0.2 : 0.1;
-    this.key.intensity = light ? 4.2 : 5.2;
-    this.rim.intensity = light ? 1.0 : 1.5;
+    const T = LIGHT_TUNING[light ? 'light' : 'dark'];
+    // cores da marca vindas do tema ativo: key = coral (accentA), rim/kicker = magenta (accentB), fill = coral
+    this.key.color.copy(c.accentA).lerp(WHITE, LIGHT_TUNING.keyWhite);
+    this.rim.color.copy(c.accentB);
+    this.kick.color.copy(c.accentB);
+    this.fill.color.copy(c.accentA).lerp(c.accentB, LIGHT_TUNING.fillMix);
+    this.hemi.color.copy(c.accentB);
+    this.hemi.groundColor.copy(c.object2).multiplyScalar(0.15);
+    this.hemi.intensity = T.hemi;
+    this.fill.intensity = T.fill;
+    this.key.intensity = T.key;
+    this.rim.intensity = T.rim;
+    this.kick.intensity = T.kick;
     this.envIntensity = light ? ENV_INTENSITY.light : ENV_INTENSITY.dark;
   }
 
@@ -153,8 +169,11 @@ export class LightRig {
     this.key.angle = Math.atan((r * (1.3 - 0.3 * drama)) / dist);
     this.key.penumbra = 0.3 + 0.35 * drama;
     // rim: bem atrás e ao lado, quase rasante: só pega a silhueta voltada para trás/direita
-    this.rim.position.set(c.x + r * 5, c.y + r * 1.2, c.z - r * 3.6);
+    this.rim.position.set(c.x + r * 4, c.y + r * 0.8, c.z - r * 3);
     this.rim.target.position.copy(c);
+    // kicker: do lado oposto ao rim (esquerda, atrás e baixo), rasante: segunda borda magenta
+    this.kick.position.set(c.x - r * 3.5, c.y - r * 0.8, c.z - r * 3.2);
+    this.kick.target.position.copy(c);
     // fill: à frente, à direita e abaixo, fraco
     this.fill.position.set(c.x + r * 3.2, c.y - r * 2.6, c.z + r * 4.5);
     this.fill.target.position.copy(c);

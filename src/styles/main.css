@@ -65,7 +65,14 @@
   --topbar-h: calc(var(--topbar) + env(safe-area-inset-top, 0px));
   --pt: calc(var(--topbar-h) + clamp(1rem, 4svh, 2.5rem));
   --pb: clamp(2rem, 6svh, 4rem);
+  /* movimento: curvas e durações compartilhadas (PLAN-v6 §7; ritmo de 60fps.design e estados do Board UI) */
   --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-press: cubic-bezier(0.3, 0, 0.2, 1);
+  --dur-press: 110ms;
+  --dur-fast: 180ms;
+  --dur-base: 260ms;
+  --dur-slow: 480ms;
   --r: 3px;
   /* zona de transição entre seções com objeto (PLAN-v4 §5): cerca de 60–80 svh no desktop */
   --zone: 66svh;
@@ -129,7 +136,7 @@ button {
   color: var(--c-base);
   border-radius: var(--r);
   font-weight: 600;
-  transition: top 0.2s;
+  transition: top var(--dur-fast) var(--ease-out);
 }
 .skip:focus {
   top: calc(0.75rem + env(safe-area-inset-top, 0px));
@@ -334,7 +341,7 @@ html.intro-3d #inicio .lockup--hero::after {
   --lk-w: 110px;
 }
 .lockup--footer {
-  --lk-w: 120px;
+  --lk-w: clamp(180px, 24vw, 340px);
 }
 .lockup--hero {
   --lk-w: min(78vw, 560px, 64svh);
@@ -409,7 +416,7 @@ html.js .lockup--end[data-reveal] .lockup__word {
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 1.5rem;
-  transition: background-color 0.3s ease;
+  transition: background-color var(--dur-base) var(--ease-in-out);
 }
 /* o cabeçalho assume o chão da seção que está sob ele (data-ground: base, s2, deep, band, contrast) */
 .topbar.is-scrolled,
@@ -439,7 +446,7 @@ html.js .lockup--end[data-reveal] .lockup__word {
   padding: 0.5rem 0;
   text-decoration: none;
   color: var(--c-muted);
-  transition: color 0.2s;
+  transition: color var(--dur-fast) var(--ease-out);
 }
 .topnav a::after {
   content: '';
@@ -451,7 +458,7 @@ html.js .lockup--end[data-reveal] .lockup__word {
   background: var(--c-accent-grad);
   transform: scaleX(0);
   transform-origin: left;
-  transition: transform 0.3s var(--ease-out);
+  transition: transform var(--dur-base) var(--ease-out);
 }
 .topnav a:hover,
 .topnav a.is-current {
@@ -504,7 +511,7 @@ html.js .lockup--end[data-reveal] .lockup__word {
   top: 22px;
   height: 2px;
   background: currentColor;
-  transition: transform 0.25s ease;
+  transition: transform var(--dur-base) var(--ease-out);
 }
 .menu-toggle span[aria-hidden]::before {
   content: '';
@@ -514,7 +521,7 @@ html.js .lockup--end[data-reveal] .lockup__word {
   top: 7px;
   height: 2px;
   background: currentColor;
-  transition: transform 0.25s ease;
+  transition: transform var(--dur-base) var(--ease-out);
 }
 .menu-toggle[aria-expanded='true'] span[aria-hidden] {
   transform: translateY(3.5px) rotate(45deg);
@@ -609,30 +616,47 @@ html.js .scene.is-in .reveal {
   text-align: center;
   cursor: pointer;
   transition:
-    filter 0.2s,
-    background-color 0.2s,
-    border-color 0.2s;
+    transform var(--dur-press) var(--ease-press),
+    filter var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 .btn--primary {
   background: var(--c-btn-bg);
   color: var(--c-btn-text);
-}
-.btn--primary:hover {
-  filter: brightness(1.06);
-}
-.btn--primary:disabled {
-  filter: grayscale(0.6);
-  opacity: 0.6;
-  cursor: not-allowed;
 }
 .btn--ghost {
   background: transparent;
   border-color: var(--c-heading);
   color: var(--c-heading);
 }
-.btn--ghost:hover {
-  background: var(--c-surface);
+/* hover só onde há cursor; o toque não deixa estado "grudado" */
+@media (hover: hover) and (pointer: fine) {
+  .btn--primary:hover {
+    filter: brightness(1.07);
+    transform: translateY(-1px);
+  }
+  .btn--ghost:hover {
+    background: var(--c-surface);
+    border-color: var(--c-accent-text);
+    color: var(--c-heading);
+  }
+}
+.btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
+  filter: brightness(0.96);
+}
+.btn:focus-visible {
+  outline: 2px solid var(--c-focus);
+  outline-offset: 3px;
+}
+.btn--primary:disabled {
+  filter: grayscale(0.6);
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* ---------- 0 · Início (composição F) ---------- */
@@ -761,7 +785,7 @@ html.js .scene.is-in .reveal {
   padding: 0.04em 0;
   text-decoration: none;
   color: var(--c-heading);
-  transition: color 0.25s;
+  transition: color var(--dur-fast) var(--ease-out);
   overflow-wrap: anywhere;
 }
 .statement a:hover,
@@ -862,7 +886,9 @@ html.js .scene.is-in .reveal {
   background: var(--card);
   border: 1px solid var(--c-line);
   border-radius: var(--r);
-  transition: border-color 0.25s;
+  transition:
+    border-color var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
 }
 /* filete superior de 2 px no acento: só no card em foco ou sob o cursor */
 .dcard::before {
@@ -873,14 +899,28 @@ html.js .scene.is-in .reveal {
   border-radius: var(--r) var(--r) 0 0;
   background: var(--c-accent-grad);
   opacity: 0;
-  transition: opacity 0.25s;
+  transform: scaleX(0.6);
+  transform-origin: left;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
 }
-.dcard:hover::before,
 .dcard:focus-within::before {
   opacity: 1;
+  transform: none;
 }
-.dcard:hover {
+.dcard:focus-within {
   border-color: color-mix(in srgb, var(--c-accent-text) 55%, var(--c-line));
+}
+@media (hover: hover) and (pointer: fine) {
+  .dcard:hover::before {
+    opacity: 1;
+    transform: none;
+  }
+  .dcard:hover {
+    border-color: color-mix(in srgb, var(--c-accent-text) 55%, var(--c-line));
+    transform: translateY(-2px);
+  }
 }
 .dcard__meta {
   margin: 0 0 0.55rem;
@@ -974,8 +1014,8 @@ html.js .scene.is-in .reveal {
   border-radius: 50%;
   background: var(--ground);
   transition:
-    border-color 0.3s,
-    background-color 0.3s;
+    border-color var(--dur-base) var(--ease-out),
+    background-color var(--dur-base) var(--ease-out);
 }
 /* trecho do trilho: do nó até o nó seguinte */
 .step::before {
@@ -986,7 +1026,7 @@ html.js .scene.is-in .reveal {
   right: calc(var(--rail-gap) * -1);
   height: 2px;
   background: var(--c-line);
-  transition: background-color 0.3s;
+  transition: background-color var(--dur-base) var(--ease-out);
 }
 .step:last-child::before {
   display: none;
@@ -1024,7 +1064,7 @@ html.js .scene.is-in .reveal {
   border-radius: var(--r) var(--r) 0 0;
   background: var(--c-accent-grad);
   opacity: 0;
-  transition: opacity 0.3s;
+  transition: opacity var(--dur-base) var(--ease-out);
 }
 .step.is-active .step__card {
   border-color: color-mix(in srgb, var(--c-accent-text) 60%, var(--c-line));
@@ -1045,7 +1085,7 @@ html.js .scene.is-in .reveal {
   font: 600 0.72rem/1 var(--font-display);
   letter-spacing: 0.12em;
   color: var(--c-muted);
-  transition: color 0.3s;
+  transition: color var(--dur-base) var(--ease-out);
 }
 .step.is-active .step__n,
 .step.is-done .step__n {
@@ -1250,7 +1290,7 @@ html.js .scene.is-in .reveal {
   content: '+';
   flex: none;
   font: 300 1.9rem/1 var(--font-body);
-  transition: transform 0.25s var(--ease-out);
+  transition: transform var(--dur-base) var(--ease-out);
 }
 .qa[open] .qa__q::after {
   transform: rotate(45deg);
@@ -1427,29 +1467,82 @@ html.js .scene.is-in .reveal {
   pointer-events: none;
 }
 
-/* ---------- Rodapé ---------- */
+/* ---------- Rodapé: grade tipográfica escura (logo oficial plano mantido) ---------- */
 
 .footer {
   position: relative;
   z-index: 1;
-  background: var(--c-base);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem 2rem;
-  padding: 1.75rem var(--pr) calc(1.75rem + env(safe-area-inset-bottom, 0px)) var(--pl);
+  background: var(--c-surface-deep);
+  padding: clamp(3rem, 8svh, 5.5rem) var(--pr) calc(1.5rem + env(safe-area-inset-bottom, 0px)) var(--pl);
   border-top: 1px solid var(--c-line);
-  font-size: 0.875rem;
+  font-size: 0.95rem;
   color: var(--c-muted);
 }
-.footer__copy {
-  margin: 0;
+.footer__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 6fr) minmax(0, 3fr) minmax(0, 3fr);
+  gap: 2.5rem clamp(1.5rem, 4vw, 4rem);
+  align-items: start;
+}
+.footer .brand--footer {
+  justify-self: start;
+}
+.footer__nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.footer__nav a,
+.channels a,
+.footer__top {
+  position: relative;
+  display: inline-block;
+  padding: 0.45rem 0;
+  color: var(--c-text);
+  text-decoration: none;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+.footer__nav a {
+  align-self: flex-start;
+  font: 500 clamp(1.05rem, 1.5vw, 1.3rem) / 1.3 var(--font-display);
+  color: var(--c-heading);
+}
+/* sublinhado de 1 px que cresce da esquerda: o mesmo gesto do menu do cabeçalho */
+.footer__nav a::after,
+.channels a::after,
+.footer__top::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0.25rem;
+  height: 1px;
+  background: var(--c-accent-grad);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.footer__nav a:focus-visible::after,
+.channels a:focus-visible::after,
+.footer__top:focus-visible::after {
+  transform: scaleX(1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .footer__nav a:hover::after,
+  .channels a:hover::after,
+  .footer__top:hover::after {
+    transform: scaleX(1);
+  }
+  .footer__nav a:hover,
+  .channels a:hover,
+  .footer__top:hover {
+    color: var(--c-accent-text);
+  }
 }
 .channels {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1.5rem;
+  flex-direction: column;
+  gap: 0.15rem;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1458,9 +1551,41 @@ html.js .scene.is-in .reveal {
   display: none;
 }
 .channels a {
-  display: inline-block;
-  padding: 0.5rem 0;
-  color: var(--c-text);
+  align-self: flex-start;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+.footer__base {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 2rem;
+  margin-top: clamp(2.5rem, 8svh, 5rem);
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--c-line);
+  font-size: 0.85rem;
+}
+.footer__copy {
+  margin: 0;
+}
+.footer__top {
+  color: var(--c-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .dcard,
+  .dcard::before,
+  .footer a,
+  .footer a::after {
+    transition-duration: 0.01ms;
+  }
+  .btn:hover,
+  .btn:active,
+  .dcard:hover {
+    transform: none;
+  }
 }
 
 /* ---------- Depuração de palcos (?stages, só dev/preview) ---------- */
@@ -2026,9 +2151,33 @@ html.dbg-stages .stage::after {
     font-size: 16px;
   }
 
-  .footer {
-    flex-direction: column;
-    align-items: flex-start;
+  .footer__grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 2rem 1.25rem;
+  }
+  .footer .brand--footer {
+    grid-column: 1 / -1;
+  }
+  .lockup--footer {
+    --lk-w: min(62vw, 240px);
+  }
+  .footer__nav,
+  .channels {
+    min-width: 0;
+  }
+  .footer__nav a,
+  .channels a,
+  .footer__top {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .footer__nav a {
+    font-size: 0.98rem;
+    white-space: nowrap;
+  }
+  .footer__base {
+    margin-top: 2rem;
   }
 }
 
