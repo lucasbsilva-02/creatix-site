@@ -11,7 +11,13 @@ import * as THREE from 'three';
  * a malha cresce a partir das arestas e silhuetas; ao soltar, o interior descasca primeiro. É a mesma função que o
  * shader das partículas (matter.ts) usa, então a região que some libera exatamente as partículas dali.
  *
- * Também implementa a região de hover: dentro de `raio·força·(0,75 + 0,5·ruído)` (espaço local) a malha é descartada.
+ * v5 (PLAN-v5 §4): segundo modo, `uDzMode = 1`, a FRENTE DE CONSTRUÇÃO. A malha é revelada por uma frente que sobe
+ * (ou desce) no eixo vertical de tela do objeto: o fragmento aparece se `h < frente − banda·ruído`, com `h` a altura
+ * normalizada em y de mundo entre `uDzY.x` e `uDzY.x + 1/uDzY.y`. O shader das partículas (matter.ts) usa a mesma
+ * altura e a mesma frente, então o que pousa acima da frente é partícula e abaixo dela é material sólido.
+ *
+ * Hover (v5 §5): a malha NÃO é descartada. Na região só há um recuo de luminância de até 15% (perfil gaussiano);
+ * quem se expande são as partículas (matter.ts).
  */
 export interface DissolveUniforms {
   /** 0 = sólido, 1 = sumiu */
@@ -31,6 +37,13 @@ export interface DissolveUniforms {
   /** xyz = centro local da região de hover; w = força 0..1 */
   uDzHover: { value: THREE.Vector4 };
   uDzHoverR: { value: number };
+  /** 0 = máscara por rank (abertura/legado), 1 = frente de construção */
+  uDzMode: { value: number };
+  /** altura da frente (0 … FRONT_FULL) e espessura da banda */
+  uDzFront: { value: number };
+  uDzBand: { value: number };
+  /** x = y de mundo da base do objeto, y = 1 / altura */
+  uDzY: { value: THREE.Vector2 };
 }
 
 let blank: THREE.Data3DTexture | null = null;
@@ -60,7 +73,18 @@ export function createDissolve(seed = 0): DissolveUniforms {
     uDzNoiseK: { value: 2.4 },
     uDzHover: { value: new THREE.Vector4(0, 0, 0, 0) },
     uDzHoverR: { value: 0.3 },
+    uDzMode: { value: 0 },
+    uDzFront: { value: 9 },
+    uDzBand: { value: 0.05 },
+    uDzY: { value: new THREE.Vector2(0, 1) },
   };
+}
+
+/** Liga a frente de construção de um objeto: altura de mundo [y0, y1] e valor da frente (0 … FRONT_FULL). */
+export function setBuildFront(u: DissolveUniforms, front: number, y0: number, y1: number) {
+  u.uDzMode.value = 1;
+  u.uDzFront.value = front;
+  u.uDzY.value.set(y0, 1 / Math.max(1e-4, y1 - y0));
 }
 
 /** Liga o volume de rank de um objeto (calculado em matter.ts) aos uniformes de dissolução dele. */
@@ -99,6 +123,8 @@ uniform vec3 uDzVolInv;
 uniform float uDzNoiseK;
 uniform vec4 uDzHover;
 uniform float uDzHoverR;
+uniform float uDzMode, uDzFront, uDzBand;
+uniform vec2 uDzY;
 varying vec3 vDzP;
 ${DZ_NOISE_GLSL}
 `;
@@ -115,9 +141,19 @@ const VERT_POS = /* glsl */ `
 
 const FRAG_DISCARD = /* glsl */ `
 float dzEdge = 0.0;
-if (uDissolve > 0.001 || uDzHover.w > 0.001) {
+float dzHov = 0.0;
+bool dzBuild = uDzMode > 0.5;
+if ((dzBuild ? uDzFront < ${(1.06).toFixed(3)} : uDissolve > 0.001) || uDzHover.w > 0.001) {
   vec3 dzLp = (uDzInv * vec4(vDzP, 1.0)).xyz;
-  if (uDissolve > 0.001) {
+  if (dzBuild) {
+    if (uDzFront < ${(1.06).toFixed(3)}) {
+      float dzH = clamp((vDzP.y - uDzY.x) * uDzY.y, 0.0, 1.0);
+      float dzN = dzNoiseS(dzLp * uDzNoiseK * 2.0, uDzSeed + 2.0) * 0.65 + dzNoiseS(dzLp * uDzNoiseK * 5.3, uDzSeed + 4.0) * 0.35;
+      float dzLim = uDzFront - uDzBand * dzN;
+      if (dzH >= dzLim) discard;
+      dzEdge = 1.0 - smoothstep(0.0, uDzBand * 0.7, dzLim - dzH);
+    }
+  } else if (uDissolve > 0.001) {
     vec3 dzVc = clamp((dzLp - uDzVolMin) * uDzVolInv, 0.0, 1.0);
     float dzRk = texture(uDzRank, dzVc).r;
     float dzTh = dzThr(dzRk, dzLp, uDzNoiseK, uDzSeed);
@@ -126,13 +162,9 @@ if (uDissolve > 0.001 || uDzHover.w > 0.001) {
     dzEdge = 1.0 - smoothstep(0.0, 0.035, dzX - dzTh);
   }
   if (uDzHover.w > 0.001) {
-    // borda orgânica: dois oitavos de ruído + franja estilhaçada por células (fragmentos soltos na borda)
-    float dzHn = dzNoiseS(dzLp * uDzNoiseK * 1.7, uDzSeed + 3.0) * 0.6 + dzNoiseS(dzLp * uDzNoiseK * 4.3, uDzSeed + 5.0) * 0.4;
-    float dzHr = uDzHoverR * uDzHover.w * (0.55 + 0.9 * dzHn);
-    float dzHd = distance(dzLp, uDzHover.xyz);
-    if (dzHd < dzHr) discard;
-    float dzCell = dzHashS(floor(dzLp * uDzNoiseK * 9.0), uDzSeed + 7.0);
-    if (dzHd < dzHr * 1.35 && dzCell < 1.0 - smoothstep(dzHr, dzHr * 1.35, dzHd)) discard;
+    // recuo de luminância (sem furo): perfil gaussiano em torno do ponto de impacto
+    float dzHd = distance(dzLp, uDzHover.xyz) / max(1e-4, uDzHoverR * 0.62);
+    dzHov = uDzHover.w * exp(-dzHd * dzHd);
   }
 }
 `;
@@ -157,7 +189,7 @@ export function patchDissolve(
   if (withEdge) {
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
-      `outgoingLight += uDzEdge * dzEdge * 0.22;\n#include <opaque_fragment>`,
+      `outgoingLight += uDzEdge * dzEdge * 0.22;\noutgoingLight *= 1.0 - 0.15 * dzHov;\n#include <opaque_fragment>`,
     );
   }
 }
@@ -165,13 +197,13 @@ export function patchDissolve(
 /** Material padrão com a máscara + o material de profundidade equivalente (sombras que também revelam). */
 export function dissolvable<T extends THREE.MeshStandardMaterial>(mat: T, u: DissolveUniforms) {
   mat.onBeforeCompile = (shader) => patchDissolve(shader, u, true);
-  mat.customProgramCacheKey = () => 'dz-std4';
+  mat.customProgramCacheKey = () => 'dz-std5';
   return mat;
 }
 
 export function dissolveDepthMaterial(u: DissolveUniforms) {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   m.onBeforeCompile = (shader) => patchDissolve(shader, u, false);
-  m.customProgramCacheKey = () => 'dz-depth4';
+  m.customProgramCacheKey = () => 'dz-depth5';
   return m;
 }

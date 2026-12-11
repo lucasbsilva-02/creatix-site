@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { SYMBOL_VIEWBOX } from '../brand/logo';
 import { Dust, DUST_COUNT, cloudSamples, vortexSamples } from './dust';
-import { applyRankVolume, createDissolve } from './dissolve';
+import { applyRankVolume, createDissolve, setBuildFront } from './dissolve';
 import {
   fallbackRect, fitPointsToRect, fitSphereToRect, mapViewBoxToRect, projectPx, unprojectPx, validRect, worldPerPx,
   type CamParams, type Rect, type Viewport,
@@ -10,8 +10,8 @@ import {
 import { INTRO, IntroMatter, introDomState, rasterizeLockup } from './intro';
 import { IntroDom } from './introDom';
 import { Preloader } from './preload';
-import { cloudSet, Matter, MATTER_COUNT } from './matter';
-import { buildRankVolume, sampleSurface } from './sampling';
+import { Matter, MATTER_COMBOS, MATTER_COUNT, MATTER_PX, type ComboId } from './matter';
+import { buildRankVolume, sampleSurface, type SurfaceSet } from './sampling';
 import { disposeSampler, sampleSurfaceAsync } from './sampleAsync';
 import { LightRig, readSceneColors, type SceneColors, type SceneTheme } from './lighting';
 import {
@@ -20,8 +20,9 @@ import {
 } from './logo3d';
 import { buildSolid, QUALITY, type SolidObject } from './objects';
 import {
-  dissolveFor, dustAlpha, dustPair, finishFor, logoDissolve, logoVolume, smoothstep, STATE_COUNT, STATE_OBJECT, stepSpring,
-  type ObjectId, type Spring,
+  dissolveFromFront, dustAlpha, dustPair, finishFor, frontFor, logoFront, logoPath, logoProgress, logoVolume, smoothstep,
+  STATE_COUNT, STATE_OBJECT, stepSpring,
+  type FormationId, type ObjectId, type Spring,
 } from './scrollState';
 
 /** Campos que a trilha B2 acrescenta a SolidObject; opcionais para funcionar com a versão atual de objects.ts. */
@@ -119,6 +120,10 @@ export class Experience {
     uFillColor: { value: new THREE.Color() },
   };
   private cloudM = new THREE.Matrix4();
+  /** caixa local das amostras de cada formação (altura da frente de construção) */
+  private fbox = new Map<FormationId, THREE.Box3>();
+  private tmpV = new THREE.Vector3();
+  private fronts = new Map<string, number>();
 
   // estado
   private viewport: Viewport = { w: 1, h: 1 };
@@ -205,7 +210,6 @@ export class Experience {
     this.scene.add(this.rig.group);
 
     // (o ambiente de estúdio pré-filtrado é uma tarefa crítica do pré-carregamento: ver registerPreload)
-    this.scene.environmentIntensity = 0.2;
 
     // --- logo -------------------------------------------------------------------------------------
     this.logoGeo = buildLogoGeometry({ bevelSegments: this.tier.bevel, tolerance: this.tier.tol });
@@ -238,7 +242,10 @@ export class Experience {
     this.world.add(this.dust.points);
 
     // --- matéria (partículas de formação) -----------------------------------------------------------
-    this.matter = new Matter(MATTER_COUNT[opts.tier], this.logoU);
+    // quantidade e tamanho das partículas: padrão do tier; em dev, ?matter=A|B|C|D força uma combinação do estudo
+    const forced = import.meta.env?.DEV ? new URLSearchParams(location.search).get('matter') : null;
+    const combo = forced && forced in MATTER_COMBOS ? MATTER_COMBOS[forced as ComboId] : null;
+    this.matter = new Matter({ count: combo?.count ?? MATTER_COUNT[opts.tier], px: combo?.px ?? MATTER_PX[opts.tier], fov: CAM.fov, camZ: CAM.z }, this.logoU);
     this.scene.add(this.matter.points, this.matter.hoverPoints);
     this.fine = !opts.reducedMotion && window.matchMedia('(pointer: fine)').matches;
     window.addEventListener('pointermove', this.onPointerMove, { passive: true });
@@ -268,7 +275,7 @@ export class Experience {
    */
   private registerPreload() {
     const n = this.tier.dust;
-    const nm = MATTER_COUNT[this.opts.tier];
+    const nm = this.matter.count;
     const q = QUALITY[this.opts.tier];
     const add = (group: string, id: string, critical: boolean, run: (sync: boolean) => void | Promise<void>) => this.pre.add({ id, group, critical, run });
 
@@ -303,7 +310,7 @@ export class Experience {
       if (compile) add(id, `${id}:compile`, false, () => this.compileObject(id));
       add(id, `${id}:formation`, critical, async (sync) => {
         const set = await settle(id, sync);
-        this.matter.setFormation(id, set);
+        this.bakeObjectFormation(id, set);
         this.dust.setSamples(id, set.pos.subarray(0, n * 3));
       });
       add(id, `${id}:rank`, critical, () => {
@@ -325,11 +332,10 @@ export class Experience {
     add('cloud', 'cloud', true, () => {
       this.dust.setSamples('cloud', cloudSamples(n));
       this.dust.setSamples('vortex', vortexSamples(n));
-      this.matter.setFormation('cloud', cloudSet(nm));
     });
     add('logo', 'logo:formation', true, async (sync) => {
       const set = await settle('logo', sync);
-      this.matter.setFormation('logo', set);
+      this.bakeFormation('logo', set, new THREE.Vector3(0, 1, 0));
       this.dust.setSamples('logo', set.pos.subarray(0, n * 3));
     });
     add('logo', 'logo:rank', true, () => {
@@ -348,6 +354,26 @@ export class Experience {
       this.dirty = true;
     };
     this.pre.onAll = () => performance.mark('all-ready');
+  }
+
+
+  /** Grava a formação na matéria e guarda a caixa local (para as alturas da frente de construção). */
+  private bakeFormation(id: FormationId, set: SurfaceSet, up: THREE.Vector3) {
+    this.matter.setFormation(id, set, up);
+    this.fbox.set(id, new THREE.Box3(set.min.clone(), set.max.clone()));
+  }
+
+  /** Ordena as amostras de um objeto pela altura (eixo vertical de tela do grupo) e grava a formação. */
+  private bakeObjectFormation(id: Exclude<ObjectId, 'logo'>, set: SurfaceSet) {
+    const o = this.solids.get(id)!;
+    o.pivot.updateMatrixWorld(true);
+    const up = new THREE.Vector3(0, 1, 0).transformDirection(new THREE.Matrix4().copy(o.group.matrixWorld).invert());
+    this.bakeFormation(id, set, up);
+  }
+
+  /** O objeto tem amostras de matéria? Sem elas ele entra só pela frente da malha (sem formação por partículas). */
+  isFormationReady(id: FormationId) {
+    return this.matter.hasFormation(id);
   }
 
   /** Compila (em paralelo, quando o driver permite) todos os programas da cena, mesmo dos objetos ocultos. */
@@ -469,7 +495,6 @@ export class Experience {
     this.logoDz.uDzEdge.value.copy(this.colors.accentB);
     this.ribbonShared.uKeyColor.value.copy(this.colors.key);
     this.ribbonShared.uFillColor.value.copy(this.colors.fill);
-    this.scene.environmentIntensity = this.colors.scheme === 'light' ? 0.3 : 0.2;
     this.dirty = true;
   }
 
@@ -707,8 +732,11 @@ export class Experience {
     this.camera.rotation.z = 0;
 
     // --- logo
-    const logoDissolveV = inIntro ? 1 : logoDissolve(s);
+    const logoFrontV = inIntro ? 0 : logoFront(s);
+    const logoDissolveV = inIntro ? 1 : dissolveFromFront(logoFrontV);
     const vol = inIntro ? 0 : logoVolume(s);
+    // um único progresso p (easeInOutSine) cobre o vão 0→1: volume, perspectiva, luz e posição saem todos dele
+    const lp = inIntro ? 0 : logoProgress(s);
     const stage0 = this.stageRect(0);
     const stage1 = this.stageRect(1);
     const stage11 = this.stageRect(11);
@@ -723,13 +751,12 @@ export class Experience {
       pos = f.pos;
       scale = f.scale;
     } else if (!inIntro && s > 0) {
-      // 0 → 1: do símbolo plano do hero ao encaixe com volume do estado 1 (mesma curva do volume)
+      // 0 → 1: do símbolo plano do hero ao encaixe com volume do estado 1, por uma bezier suave (sem atalho em linha reta)
       const r1 = stage1 ?? fallbackRect(vp);
       const f1 = fitPointsToRect(this.logoHull, r1, vp, CAM);
-      const w = vol;
-      pos = { x: f0.pos.x + (f1.position.x - f0.pos.x) * w, y: f0.pos.y + (f1.position.y - f0.pos.y) * w };
+      pos = logoPath(f0.pos, f1.position, lp);
       const s1 = f1.scale;
-      scale = Math.exp(Math.log(f0.scale) + (Math.log(s1) - Math.log(f0.scale)) * w);
+      scale = Math.exp(Math.log(f0.scale) + (Math.log(s1) - Math.log(f0.scale)) * lp);
     }
     this.logoPivot.position.set(pos.x, pos.y, 0);
     this.logoPivot.scale.setScalar(scale);
@@ -746,7 +773,7 @@ export class Experience {
     this.logoDz.uDzInvR.value = 1 / (LOGO_W * 0.6 * scale);
 
     const flatNow = vol === 0;
-    const nearAnchor = !inIntro && (s <= 0.08 || s >= 10.95) && logoDissolveV === 0;
+    const nearAnchor = !inIntro && (s <= 0 || s >= 10.95) && logoDissolveV === 0;
     const atRest = flatNow && (nearAnchor || (inIntro && this.handoffDone));
     const wantDom = atRest && Math.abs(ry) < 0.002 && Math.abs(rx) < 0.002;
     this.logoMesh.visible = (needed.logo || inIntro) && logoDissolveV < 0.999 && !(wantDom && this.lockMode !== 'webgl');
@@ -759,7 +786,9 @@ export class Experience {
     // --- objetos sólidos (os necessários na transição são sempre encaixados: a matéria usa as matrizes deles)
     let focus: { c: THREE.Vector3; r: number; drama: number } | null = null;
     for (const [id, o] of this.solids) {
-      const dissolve = inIntro ? 1 : dissolveFor(HOME[id], s);
+      const front = inIntro ? 0 : frontFor(HOME[id], s);
+      const dissolve = dissolveFromFront(front);
+      this.fronts.set(id, front);
       const need = !inIntro && needed.solids.has(id);
       const on = need && dissolve < 0.999;
       o.pivot.visible = on;
@@ -772,6 +801,8 @@ export class Experience {
       o.pivot.scale.setScalar(fit.scale);
       o.pivot.rotation.set(fw.pitch, fw.yaw, 0);
       o.update(dt, this.time, reduced);
+      // elos: o B entra girado e assenta entrelaçado conforme o estado 8 se aproxima (1 no platô e depois)
+      if (id === 'modelos') o.setProgress?.(inIntro ? 0 : smoothstep(7.2, 8, s), reduced);
       this.applyParallax(o);
       this.fitScale.set(id, fit.scale);
       o.dz.uDzCenter.value.copy(o.pivot.position);
@@ -780,7 +811,8 @@ export class Experience {
       if (!focus || dissolve < 0.5) focus = { c: o.pivot.position.clone(), r: o.radius * fit.scale, drama: 0.35 };
     }
     if (!focus || (this.logoMesh.visible && logoDissolveV < 0.5)) {
-      focus = { c: this.logoPivot.position.clone(), r: LOGO_W * 0.6 * scale, drama: 1 };
+      // a luz dramática também cresce com p (a logo plana não é iluminada)
+      focus = { c: this.logoPivot.position.clone(), r: LOGO_W * 0.6 * scale, drama: 0.35 + 0.65 * vol };
     }
 
     // --- luzes: a key acompanha a rotação da logo (±8°) e deriva devagar
@@ -798,13 +830,14 @@ export class Experience {
     this.cloudM.compose(new THREE.Vector3(0, 0, -1), new THREE.Quaternion(), new THREE.Vector3(visH * (vp.w / vp.h) * 1.15, visH * 1.1, 4));
     this.dust.setMatrix('cloud', this.cloudM);
 
+    // frente de construção (mesma altura de mundo para a malha e para as partículas) e posicionamento da matéria
     this.logoDz.uDzInv.value.copy(this.logoMesh.matrixWorld).invert();
-    this.matter.setPlacement('logo', { matrix: this.logoMesh.matrixWorld, radius: LOGO_W * 0.6 * scale, seed: this.logoDz.uDzSeed.value, noiseK: this.logoDz.uDzNoiseK.value });
+    const logoR = LOGO_W * 0.6 * scale;
+    this.placeFormation('logo', this.logoMesh.matrixWorld, logoR, this.logoDz, inIntro ? null : logoFrontV);
     for (const [id, o] of this.solids) {
       o.dz.uDzInv.value.copy(o.group.matrixWorld).invert();
-      this.matter.setPlacement(id, { matrix: o.group.matrixWorld, radius: o.radius * (this.fitScale.get(id) ?? 1), seed: o.dz.uDzSeed.value, noiseK: o.dz.uDzNoiseK.value });
+      this.placeFormation(id, o.group.matrixWorld, o.radius * (this.fitScale.get(id) ?? 1), o.dz, inIntro ? 0 : (this.fronts.get(id) ?? 0), o);
     }
-    this.matter.setPlacement('cloud', { matrix: this.cloudM, radius: visH * 0.4, seed: 0, noiseK: 1 });
     this.keyWorld.copy(this.rig.key.position).sub(this.rig.key.target.position).normalize();
     this.matter.setLight(this.keyWorld);
     if (inIntro) {
@@ -827,6 +860,34 @@ export class Experience {
       this.dust.setPair(pair.from, pair.to, pair.mix);
       this.dust.setAlpha(dustAlpha(s) * (reduced ? 0.6 : 1));
     }
+  }
+
+  /**
+   * Posiciona uma formação para a matéria e liga a frente de construção da malha. A faixa de altura (y de mundo) vem da
+   * caixa local das amostras; sem amostras ainda (objeto não pronto) usa a caixa do objeto, e a malha entra mesmo assim.
+   */
+  private placeFormation(id: FormationId, matrix: THREE.Matrix4, radius: number, dz: ReturnType<typeof createDissolve>, front: number | null, o?: SolidLike) {
+    const box = this.fbox.get(id);
+    let y0 = Infinity, y1 = -Infinity;
+    const c = new THREE.Vector3();
+    if (box) {
+      for (let k = 0; k < 8; k++) {
+        this.tmpV.set(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z).applyMatrix4(matrix);
+        y0 = Math.min(y0, this.tmpV.y);
+        y1 = Math.max(y1, this.tmpV.y);
+      }
+      box.getCenter(c).applyMatrix4(matrix);
+    } else if (o) {
+      for (let k = 0; k < 8; k++) {
+        this.tmpV.set(o.hull[k * 3], o.hull[k * 3 + 1], o.hull[k * 3 + 2]).applyMatrix4(o.pivot.matrixWorld);
+        y0 = Math.min(y0, this.tmpV.y);
+        y1 = Math.max(y1, this.tmpV.y);
+      }
+      c.copy(o.pivot.position);
+    } else return;
+    if (front !== null) setBuildFront(dz, front, y0, y1);
+    else dz.uDzMode.value = 0;
+    this.matter.setPlacement(id, { matrix, radius, center: c, y0, y1, seed: dz.uDzSeed.value, noiseK: dz.uDzNoiseK.value });
   }
 
   /* ------------------------------------------------------------------------------ acabamento */
@@ -912,9 +973,10 @@ export class Experience {
   }
 
   /**
-   * Fragmentação localizada: raycast (≤ 1 por frame, só com o ponteiro movido) contra o objeto do platô ativo; a
-   * região (≈ 0,16 × raio) segue o ponto por amortecimento; a malha é descartada dentro dela e as partículas das
-   * amostras ali ficam visíveis e se deslocam pela normal. Toque: pulso (0,25 s sobe, 0,4 s segura, 1,2 s volta).
+   * Hover como expansão (PLAN-v5 §5): raycast (≤ 1 por frame, só com o ponteiro movido) contra o objeto do platô
+   * ativo; a região (≈ 0,2 × raio) segue o ponto por amortecimento; a malha NÃO é descartada (só recua até 15% de
+   * luminância) e as partículas das amostras ali nascem na superfície e se expandem pela normal. Retorno ≈ 0,9 s.
+   * Toque: pulso (0,25 s sobe, 0,4 s segura, 1,2 s volta).
    */
   private updateHover(dt: number, s: number) {
     const hv = this.hv;
@@ -961,10 +1023,11 @@ export class Experience {
       if (t > 1.85) hv.pulse = -1;
     }
     const S = Math.max(smoothstep(0, 1, hv.lin), pulse);
-    const R = 0.16 * o.radius;
+    const R = 0.2 * o.radius;
     o.dz.uDzHover.value.set(hv.c.x, hv.c.y, hv.c.z, S);
     o.dz.uDzHoverR.value = R;
-    this.matter.setHover({ formation: id, center: hv.c, radius: R, strength: S, amp: R * 0.9 });
+    // expansão (PLAN-v5 §5): amplitude ≈ 0,35 R_objeto × força × perfil gaussiano; a malha só recua em luminância
+    this.matter.setHover({ formation: id, center: hv.c, radius: R, strength: S, amp: 0.35 * o.radius });
     if (S > 0 || hv.lin > 0) this.dirty = true;
   }
 
