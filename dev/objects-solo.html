@@ -14,7 +14,7 @@
     <canvas id="c"></canvas>
     <script type="module">
       /* Renderiza um objeto sólido isolado com as mesmas luzes/ambiente/câmera da cena.
-         Parâmetros: ?id=software&tier=high&theme=02&fill=0.9&hl=2&t=0&yaw=0 */
+         Parâmetros: ?id=software&tier=high&theme=02&fill=0.9&hl=2&t=0&yaw=0&prog=1 (prog = setProgress, elos) */
       import * as THREE from 'three';
       import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
       import '/src/theme/themes.css';
@@ -41,20 +41,25 @@
       camera.position.set(0, 0, 10);
       const world = new THREE.Group();
       scene.add(world);
-      const rig = new LightRig({ shadowSize: tier === 'mobile' ? 512 : 1024 });
+      const rig = new LightRig({ shadowSize: tier === "mobile" ? 512 : 1024 });
       scene.add(rig.group);
       if (P.get('noshadow')) rig.key.castShadow = false;
       const pm = new THREE.PMREMGenerator(renderer);
       scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
       const colors = () => readSceneColors();
       let cols = colors();
-      scene.environmentIntensity = cols.scheme === 'light' ? 0.3 : 0.2;
+      scene.environmentIntensity = cols.scheme === 'light' ? 0.4 : 0.3;
       renderer.setClearColor(cols.base, 1);
       rig.setColors(cols);
+      if (P.get('env')) rig.envIntensity = Number(P.get('env'));
+      if (P.get('key')) rig.key.intensity = Number(P.get('key'));
+      if (P.get('fillI')) rig.fill.intensity = Number(P.get('fillI'));
+      if (P.get('rimI')) rig.rim.intensity = Number(P.get('rimI'));
       const solid = buildSolid(id, QUALITY[tier], true);
       world.add(solid.pivot);
       solid.setColors(cols);
       if (P.get('hl')) solid.setHighlight?.(Number(P.get('hl')));
+      if (P.get('prog')) solid.setProgress?.(Number(P.get('prog')), true);
 
       function render() {
         const px = Number(P.get('panx') ?? 0), py = Number(P.get('pany') ?? 0);
@@ -78,6 +83,7 @@
         render,
         stats: () => ({ calls: drawCalls(solid.pivot), tris: triangleCount(solid.pivot), parts: solid.parts.length, radius: solid.radius, surfaceTris: solid.surface.getAttribute('position').count / 3, info: { ...renderer.info.render } }),
         setHighlight: (n) => solid.setHighlight?.(n),
+        setProgress: (p) => solid.setProgress?.(p, true),
         setTheme: (t) => { document.documentElement.dataset.theme = t; cols = colors(); renderer.setClearColor(cols.base, 1); scene.environmentIntensity = cols.scheme === 'light' ? 0.3 : 0.2; rig.setColors(cols); solid.setColors(cols); },
       };
       render();
