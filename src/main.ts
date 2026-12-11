@@ -22,7 +22,7 @@ const chapterSections = $$<HTMLElement>('[data-chapter-section]');
 const topbar = $<HTMLElement>('[data-topbar]');
 const steps = $$<HTMLElement>('[data-step]');
 const processSection = $<HTMLElement>('#processo');
-const bandSection = $<HTMLElement>('#duvidas');
+const groundSections = $$<HTMLElement>('section[data-ground]');
 
 function currentChapter(): string {
   const mid = window.innerHeight * 0.5;
@@ -60,13 +60,26 @@ function activeStep(): number {
   return best;
 }
 
-/** O cabeçalho usa as cores da faixa invertida (FAQ) enquanto está sobre ela. */
-function updateBandState() {
-  if (!topbar || !bandSection) return;
-  const r = bandSection.getBoundingClientRect();
+/**
+ * O cabeçalho assume o "chão" (data-ground) da seção que está sob ele: base, s2, deep, band ou contrast.
+ * No vão entre duas seções vale a mais próxima, o mesmo ponto onde o CSS troca a cor de fundo (meio do vão).
+ */
+function updateGround() {
+  if (!topbar || !groundSections.length) return;
+  if (root.classList.contains('menu-open')) {
+    topbar.dataset.ground = 'base';
+    return;
+  }
   const probe = topbar.offsetHeight / 2;
-  const over = r.top <= probe && r.bottom >= probe && !root.classList.contains('menu-open');
-  topbar.classList.toggle('on-band', over);
+  let ground = groundSections[0].dataset.ground!;
+  let prevBottom = -Infinity;
+  for (const s of groundSections) {
+    const r = s.getBoundingClientRect();
+    const boundary = Number.isFinite(prevBottom) ? (prevBottom + r.top) / 2 : r.top;
+    if (boundary <= probe) ground = s.dataset.ground!;
+    prevBottom = r.bottom;
+  }
+  if (topbar.dataset.ground !== ground) topbar.dataset.ground = ground;
 }
 
 let lastChapter = '';
@@ -80,7 +93,7 @@ function onScroll() {
     ticking = false;
     const y = window.scrollY;
     topbar?.classList.toggle('is-scrolled', y > window.innerHeight * 0.8);
-    updateBandState();
+    updateGround();
 
     scene.update(y);
 
@@ -97,7 +110,11 @@ function onScroll() {
     const st = activeStep();
     if (st !== lastStep) {
       lastStep = st;
-      for (const s of steps) s.classList.toggle('is-active', Number(s.dataset.step) <= st && st >= 0);
+      for (const s of steps) {
+        const n = Number(s.dataset.step);
+        s.classList.toggle('is-active', n === st && st >= 0);
+        s.classList.toggle('is-done', n < st);
+      }
       scene.setHighlight(st);
     }
   });
@@ -134,7 +151,7 @@ function setupMenu() {
     nav.toggleAttribute('inert', mobileMQ.matches && !open);
     if (open) nav.querySelector<HTMLElement>('a')?.focus({ preventScroll: true });
     else if (restoreFocus) btn.focus({ preventScroll: true });
-    updateBandState();
+    updateGround();
   };
   const isOpen = () => btn.getAttribute('aria-expanded') === 'true';
 

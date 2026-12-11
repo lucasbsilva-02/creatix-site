@@ -11,7 +11,7 @@ const KEY = 'creatix-theme-explorer';
 const CSS = `
 .tx{position:fixed;right:max(1rem,env(safe-area-inset-right));bottom:max(1rem,env(safe-area-inset-bottom));z-index:90;font:500 .8rem/1 system-ui,sans-serif}
 .tx__btn{height:36px;padding:0 .9rem;border:1px solid #fff6;border-radius:3px;background:#1b0d14;color:#fbe8ec;font:inherit;cursor:pointer}
-.tx__panel{position:absolute;right:0;bottom:calc(100% + .5rem);width:16.5rem;padding:.35rem;border:1px solid #fff6;border-radius:4px;background:#1b0d14;display:grid;gap:.15rem}
+.tx__panel{position:absolute;right:0;bottom:calc(100% + .5rem);width:16.5rem;padding:.35rem;border:1px solid #fff6;border-radius:4px;background:#1b0d14;display:grid;gap:.15rem;max-height:min(72svh,30rem);overflow-y:auto;overscroll-behavior:contain}
 .tx__panel[hidden]{display:none}
 .tx__row{display:flex;align-items:center;gap:.7rem;width:100%;min-height:40px;padding:.4rem .55rem;border:0;border-radius:3px;background:transparent;color:#fbe8ec;font:inherit;text-align:left;cursor:pointer}
 .tx__row:hover{background:#ffffff1a}
