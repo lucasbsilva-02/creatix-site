@@ -11,7 +11,11 @@ import { INTRO, IntroMatter, introDomState, rasterizeLockup } from './intro';
 import { IntroDom } from './introDom';
 import { Preloader } from './preload';
 import { Matter, MATTER_COMBOS, MATTER_COUNT, MATTER_PX, type ComboId } from './matter';
-import { buildRankVolume, sampleSurface, type SurfaceSet } from './sampling';
+import { buildRankVolume, orderFlow, sampleSurface, type SurfaceSet } from './sampling';
+import {
+  CHAIN, FLOW, chainCoord, chainParams, clickBusy, clickIdle, clickStart, clickStep, HOVER_V7, hoverEase, insideEllipse, objectLook,
+  objectProgress, stepHover, type ClickState,
+} from './flow';
 import { disposeSampler, sampleSurfaceAsync } from './sampleAsync';
 import { LightRig, readSceneColors, type SceneColors, type SceneTheme } from './lighting';
 import {
@@ -20,7 +24,7 @@ import {
 } from './logo3d';
 import { buildSolid, QUALITY, type SolidObject } from './objects';
 import {
-  dustAlpha, dustPair, finishFromFront, FRONT_FULL, logoPath, logoProgress, logoScrollProgress, logoVolume, objectFront,
+  dustAlpha, dustPair, FRONT_FULL, logoPath, logoProgress, logoScrollProgress, logoVolume,
   objectTimeline, smoothstep, stepSpring, timelineFor,
   type FormationId, type ObjectId, type Spring,
 } from './scrollState';
@@ -55,27 +59,11 @@ const HOME: Record<Exclude<ObjectId, 'logo'>, number> = { software: 3, ia: 4, si
 const LOGO_RY = -0.62;
 const LOGO_RX = -0.12;
 
-/** Hover do objeto inteiro (PLAN-v6 §5): tempos em segundos e geometria da zona estável. */
-const HOVER = {
-  up: 0.55,
-  down: 0.9,
-  /** recolhimento quando o objeto começa a sair (não está mais inteiro) */
-  fast: 0.25,
-  /** toque: sobe, segura, desce */
-  pulse: [0.35, 0.5, 1.2] as const,
-  /** folga da elipse do casco depois de fragmentado */
-  hysteresis: 1.08,
-  /** da caixa projetada à elipse (entre a inscrita, 1, e a circunscrita, √2) */
-  ellipse: 1.2,
-};
-const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
-const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-/** inversa numérica de uma curva monótona 0..1 → 0..1 */
-function invertEase(f: (t: number) => number, y: number) {
-  let lo = 0, hi = 1;
-  for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (f(m) < y) lo = m; else hi = m; }
-  return (lo + hi) / 2;
-}
+/** Zona estável do clique (PLAN-v7 §4): elipse projetada do casco com folga (px), e tolerância de um toque/clique. */
+const CLICK_ZONE = { hysteresis: 1.08, ellipse: 1.2, slop: 10, maxMs: 700 };
+
+/** Acoplamento do objeto que chega: fração da altura do palco que fica acima da borda inferior da viewport enquanto o palco ainda vem de baixo. */
+const DOCK = { visible: 0.62 };
 
 const root = () => document.documentElement;
 const CL_LEN = centerlineLength();
@@ -101,10 +89,14 @@ interface DebugApi {
   logoInfo(): { lin: number; vol: number; visible: boolean };
   /** simula o ponteiro (px CSS) sem eventos */
   pointer(x: number, y: number, inside: boolean): void;
+  /** clique/toque sintético (px CSS): fragmenta o objeto sob o ponto, se inteiro */
   tap(x: number, y: number): void;
-  hoverInfo(): { id: string | null; S: number; want: boolean };
+  clickState(): Record<string, { phase: string; S: number }>;
+  hoverInfo(): { id: string | null; S: number; want: boolean; cursor: boolean; center: number[] };
   /** centros projetados (px) das partes interativas (proxies) de um objeto no quadro atual */
   hoverPoints(id: string): { x: number; y: number }[];
+  /** estado derivado da cena (para comparar dois caminhos de rolagem até o mesmo ponto) */
+  sceneState(): Record<string, unknown>;
   /** congela o relógio de animação ociosa (para diffs de pixels) */
   freezeTime(on: boolean): void;
   /** simula um rAF sem esperar (avança dt segundos) */
@@ -214,14 +206,25 @@ export class Experience {
 
   // interação (desktop: seguir o mouse e fragmentar por hover; touch: pulso no toque)
   private fine = false;
-  private ptr = { x: 0, y: 0, px: 0, py: 0, inside: false, moved: false, tapX: 0, tapY: 0, tapPx: 0, tapPy: 0, tap: false };
+  private ptr = { x: 0, y: 0, px: 0, py: 0, inside: false, moved: false };
   private follow = { yaw: 0, pitch: 0, x: 0, y: 0, cx: 0, cy: 0 };
   private ray = new THREE.Raycaster();
+  /** hover localizado (PLAN-v7 §4): um objeto por vez; centro suavizado no espaço local do grupo */
   private hv = {
     id: null as Exclude<ObjectId, 'logo'> | null,
-    /** tempo linear 0..1 da subida/descida; S = ease(lin) (easeOutCubic subindo, easeInOutCubic descendo) */
-    lin: 0, S: 0, want: false, rising: true, pulse: -1, sinceRay: 0, scrollY: -1,
+    /** força linear 0..1 (a aplicada é hoverEase) */
+    s: 0, want: false, has: false, scrollY: -1,
+    cur: new THREE.Vector3(), tgt: new THREE.Vector3(),
   };
+  /** máquina de estados do clique (fragmentação completa), por objeto */
+  private clicks = new Map<string, ClickState>();
+  private clickReq: { x: number; y: number } | null = null;
+  private press = { x: 0, y: 0, t: 0, ok: false };
+  private cursorOn = false;
+  /** parâmetros g dos 7 vãos, coordenada da cadeia e aparência de cada objeto (derivados das timelines a cada quadro) */
+  private flowG: number[] = [0, 0, 0, 0, 0, 0, 0];
+  private flowC = 0;
+  private look = new Map<string, ReturnType<typeof objectLook> & { pIn: number; mOut: number }>();
   private hitCache = new Map<string, THREE.Object3D[]>();
 
   constructor(private canvas: HTMLCanvasElement, private opts: ExperienceOptions) {
@@ -294,6 +297,7 @@ export class Experience {
     this.fine = !opts.reducedMotion && window.matchMedia('(pointer: fine)').matches;
     window.addEventListener('pointermove', this.onPointerMove, { passive: true });
     window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
+    window.addEventListener('pointerup', this.onPointerUp, { passive: true });
     document.documentElement.addEventListener('pointerleave', this.onPointerLeave);
     window.addEventListener('blur', this.onPointerLeave);
 
@@ -390,18 +394,20 @@ export class Experience {
   }
 
 
-  /** Grava a formação na matéria e guarda a caixa local (para as alturas da frente de construção). */
-  private bakeFormation(id: FormationId, set: SurfaceSet, up: THREE.Vector3) {
-    this.matter.setFormation(id, set, up);
-    this.fbox.set(id, new THREE.Box3(set.min.clone(), set.max.clone()));
-  }
-
-  /** Ordena as amostras de um objeto pela altura (eixo vertical de tela do grupo) e grava a formação. */
+  /**
+   * Ordena as amostras de um objeto pela chave espacial comum (topo → base, esquerda → direita, em eixos de tela do grupo),
+   * calcula a bordosidade (arestas vivas + silhueta) e grava a formação na população única.
+   */
   private bakeObjectFormation(id: Exclude<ObjectId, 'logo'>, set: SurfaceSet) {
     const o = this.solids.get(id)!;
     o.pivot.updateMatrixWorld(true);
-    const up = new THREE.Vector3(0, 1, 0).transformDirection(new THREE.Matrix4().copy(o.group.matrixWorld).invert());
-    this.bakeFormation(id, set, up);
+    const inv = new THREE.Matrix4().copy(o.group.matrixWorld).invert();
+    const up = new THREE.Vector3(0, 1, 0).transformDirection(inv);
+    const right = new THREE.Vector3(1, 0, 0).transformDirection(inv);
+    const view = new THREE.Vector3(0, 0, 1).transformDirection(inv);
+    const flow = orderFlow(set, up, right, view, FLOW.bands);
+    this.matter.setFormation(id, flow);
+    this.fbox.set(id, new THREE.Box3(set.min.clone(), set.max.clone()));
   }
 
   /** O objeto tem amostras de matéria? Sem elas ele entra só pela frente da malha (sem formação por partículas). */
@@ -727,6 +733,13 @@ export class Experience {
     });
   }
 
+  /** Translação vertical (px) aplicada ao elemento por CSS (transform), 0 se nenhuma. */
+  private translateY(el: Element): number {
+    const tf = getComputedStyle(el).transform;
+    if (!tf || tf === 'none') return 0;
+    try { return new DOMMatrixReadOnly(tf).m42; } catch { return 0; }
+  }
+
   /** Timeline (PLAN-v6 §2) de cada objeto, calculada dos retângulos reais do DOM do quadro atual. */
   private updateTimelines() {
     const vh = window.innerHeight;
@@ -741,11 +754,32 @@ export class Experience {
       if (stage && sec && title) {
         sr = stage.getBoundingClientRect();
         tr = title.getBoundingClientRect();
+        // O título tem transição .reveal (translateY) disparada por IntersectionObserver: o retângulo medido depende do
+        // relógio da transição, não do scroll. Mede a posição de layout (sem a translação) para a linha do tempo ser função só do scroll.
+        const ty = this.translateY(title);
+        if (ty !== 0) tr = { top: tr.top - ty };
         br = sec.getBoundingClientRect();
         if (sr.height > 0) out = objectTimeline({ vh, stageTop: sr.top, stageH: sr.height, titleTop: tr.top, sectionBottom: br.bottom, pinned: id === 'processo' }, t);
       }
-      this.tl.set(id, { ...out, front: objectFront(out.pForm, out.pFrag), stageTop: sr.top, stageH: sr.height, titleTop: tr.top, sectionBottom: br.bottom });
+      this.tl.set(id, { ...out, front: 0, stageTop: sr.top, stageH: sr.height, titleTop: tr.top, sectionBottom: br.bottom });
     }
+    this.updateChain();
+  }
+
+  /**
+   * Fluxo contínuo (PLAN-v7 §2): os 7 parâmetros g dos vãos a partir das timelines por objeto, a coordenada da cadeia e a
+   * aparência (frente, casca, volume, acabamento) de cada objeto. Função pura das timelines do quadro: sem estado.
+   */
+  private updateChain() {
+    const objs = CHAIN.map((id) => { const t = this.tl.get(id)!; return { pForm: t.pForm, pFrag: t.pFrag }; });
+    this.flowG = chainParams(objs);
+    this.flowC = chainCoord(this.flowG);
+    CHAIN.forEach((id, k) => {
+      const pr = objectProgress(k, this.flowG);
+      const lk = objectLook(pr.pIn, pr.mOut);
+      this.look.set(id, { ...lk, ...pr });
+      this.tl.get(id)!.front = lk.front;
+    });
   }
 
   /* ----------------------------------------------------------------------------------- pose */
@@ -798,6 +832,7 @@ export class Experience {
 
   private pose(s: number, needed: ReturnType<Experience['neededObjects']>, dt: number) {
     const vp = this.viewport;
+    const vh = vp.h;
     const reduced = this.opts.reducedMotion;
     const t = this.introClock;
     const inIntro = !this.introDone;
@@ -808,7 +843,14 @@ export class Experience {
     this.camera.rotation.z = 0;
 
     // --- timelines por objeto (retângulos reais do DOM) e logo
-    if (!inIntro) this.updateTimelines();
+    if (!inIntro) {
+      this.updateTimelines();
+      // Extremos do vão atual: as partículas em voo leem a matriz viva dos dois objetos (origem e destino), estejam eles ou
+      // não perto da viewport. Sem isto a matriz ficava com o último valor posto (ou identidade numa carga nova) e o fluxo
+      // dependia do histórico de rolagem.
+      const j = Math.min(CHAIN.length, Math.floor(this.flowC + 1e-6));
+      for (const k of [j - 1, j]) if (k >= 0 && k < CHAIN.length) needed.solids.add(CHAIN[k]);
+    }
     const scrollY = window.scrollY;
     const title1 = this.titleOf(1);
     const tline = timelineFor(window.innerWidth);
@@ -871,28 +913,36 @@ export class Experience {
     // --- abertura: partículas, lockup plano em DOM, brilho e FLIP
     if (inIntro) this.updateIntro(t);
 
-    // --- objetos sólidos: só os que a timeline diz que existem (parcial ou inteiro) ou estão em hover
-    let focus: { c: THREE.Vector3; r: number; drama: number; w: number } | null = null;
+    // --- objetos sólidos: todos os que a página pode precisar em breve são posicionados (as partículas voam até eles);
+    // a malha só é desenhada quando a aparência do objeto (frente/casca) ou uma interação a pede
+    let focus: { c: THREE.Vector3; r: number; drama: number; w: number; volume: number } | null = null;
     this.anyObject = false;
     this.needNow.clear();
-    this.updateHoverState(dt, inIntro);
+    this.updateInteraction(dt, inIntro);
     for (const [id, o] of this.solids) {
+      const lk = this.look.get(id);
       const tl = this.tl.get(id);
-      const hover = id === this.hv.id ? this.hv.S : 0;
-      const present = !inIntro && !!tl && tl.pForm > 0 && tl.pFrag < 1;
-      const front = present ? tl!.front : 0;
+      const hov = id === this.hv.id ? hoverEase(this.hv.s) : 0;
+      const clk = this.clicks.get(id)?.S ?? 0;
+      const front = !inIntro && lk ? lk.front : 0;
+      const shell = !inIntro && lk ? lk.shell : 0;
       this.fronts.set(id, front);
-      const need = present && (needed.solids.has(id) || hover > 0);
-      o.pivot.visible = need && (front > 0.002 || hover > 0);
-      if (!need) { o.dz.uDzHG.value = 0; continue; }
-      this.anyObject = true;
-      this.needNow.add(id);
-      o.dz.uDissolve.value = Math.max(1 - front / FRONT_FULL, hover);
-      o.dz.uDzHG.value = hover;
+      const posed = !inIntro && !!tl && (needed.solids.has(id) || clk > 0 || hov > 0);
+      const drawn = posed && (front > 0.002 || shell > 0.004 || clk > 0 || hov > 0);
+      o.pivot.visible = drawn;
+      if (!posed) { o.dz.uDzHG.value = 0; o.dz.uDzShell.value = 0; o.dz.uDzHover.value.w = 0; continue; }
+      if (drawn) { this.anyObject = true; this.needNow.add(id); }
+      o.dz.uDissolve.value = 1 - front / FRONT_FULL;
+      o.dz.uDzHG.value = clk;
+      o.dz.uDzShell.value = shell;
       const rect = this.stageRect(HOME[id]) ?? fallbackRect(vp);
       const fit = o.fitMode === 'sphere' ? fitSphereToRect(o.radius, rect, vp, CAM) : fitPointsToRect(o.hull, rect, vp, CAM);
       const wpp = worldPerPx(fit.position.z, vp, CAM);
-      o.pivot.position.set(fit.position.x + fw.x * 0.015 * rect.w * wpp, fit.position.y + fw.y * 0.015 * rect.h * wpp, fit.position.z);
+      // Acoplamento (PLAN-v7 §3): a janela de formação é longa e começa com o palco ainda abaixo da viewport; o objeto que chega
+      // fica "atracado" na borda inferior (só uma fração dele fora da tela) até o palco subir e encontrá-lo. A elevação é
+      // contínua (0 quando o palco já está acima da linha), então reverter a rolagem desacopla na mesma curva.
+      const lift = Math.max(0, rect.y - (vh * 1.0 - DOCK.visible * rect.h));
+      o.pivot.position.set(fit.position.x + fw.x * 0.015 * rect.w * wpp, fit.position.y + (fw.y * 0.015 * rect.h + lift) * wpp, fit.position.z);
       o.pivot.scale.setScalar(fit.scale);
       o.pivot.rotation.set(fw.pitch, fw.yaw, 0);
       o.update(dt, this.time, reduced);
@@ -902,16 +952,22 @@ export class Experience {
       this.fitScale.set(id, fit.scale);
       o.dz.uDzCenter.value.copy(o.pivot.position);
       o.dz.uDzInvR.value = 1 / Math.max(1e-3, o.radius * fit.scale);
-      this.applyFinish(o, finishFromFront(front));
-      const weight = smoothstep(0.3, 0.9, front / FRONT_FULL) * (1 - (tl!.pFrag));
+      // hover localizado: centro no espaço local do grupo, raio e amplitude em unidades locais do objeto
+      o.dz.uDzHover.value.set(this.hv.cur.x, this.hv.cur.y, this.hv.cur.z, hov * (reduced ? HOVER_V7.reduced : 1));
+      o.dz.uDzHoverR.value = HOVER_V7.radius * o.radius;
+      o.dz.uDzHoverAmp.value = HOVER_V7.amp * o.radius;
+      this.applyFinish(o, lk ? lk.finish : 1, lk ? lk.volume : 1);
+      if (!drawn) continue;
+      const weight = smoothstep(0.3, 0.9, front / FRONT_FULL) * (lk && lk.leaving ? 1 - lk.mOut : 1);
       const fy = Math.abs(tl!.stageTop + tl!.stageH / 2 - window.innerHeight * 0.5);
       const score = weight * 10 - fy / window.innerHeight;
-      if (weight > 0.05 && (!focus || score > focus.w)) focus = { c: o.pivot.position.clone(), r: o.radius * fit.scale, drama: 0.35, w: score };
+      if (weight > 0.05 && (!focus || score > focus.w)) focus = { c: o.pivot.position.clone(), r: o.radius * fit.scale, drama: 0.35 * (lk ? 0.4 + 0.6 * lk.finish : 1), w: score, volume: lk ? lk.volume : 1 };
     }
     if (!focus || (this.logoMesh.visible && !this.anyObject)) {
       // a luz dramática também cresce com p (a logo plana não é iluminada)
-      focus = { c: this.logoPivot.position.clone(), r: LOGO_W * 0.6 * scale, drama: 0.35 + 0.65 * vol, w: 0 };
+      focus = { c: this.logoPivot.position.clone(), r: LOGO_W * 0.6 * scale, drama: 0.35 + 0.65 * vol, w: 0, volume: 1 };
     }
+    this.rig.key.shadow.intensity = focus.volume;
 
     // --- luzes: a key acompanha a rotação da logo (±8°) e deriva devagar
     const drift = reduced ? 0 : Math.sin(this.time * 0.25) * 0.05;
@@ -933,12 +989,16 @@ export class Experience {
     this.keyWorld.copy(this.rig.key.position).sub(this.rig.key.target.position).normalize();
     this.matter.setLight(this.keyWorld);
     this.matter.beginFrame(this.time, this.dpr, reduced);
+    // reservatório logo abaixo da viewport (entrada do primeiro objeto e destino depois do último)
+    this.matter.setReservoir(0, -visH / 2 - 0.35, visH * (vp.w / vp.h) * 1.05, visH * 0.85);
     for (const [id, o] of this.solids) {
       o.dz.uDzInv.value.copy(o.group.matrixWorld).invert();
-      this.placeObject(id, o, !inIntro && this.needNow.has(id) ? this.tl.get(id) ?? null : null, id === this.hv.id ? this.hv.S : 0);
+      const posed = !inIntro && !!this.tl.get(id) && (needed.solids.has(id) || (this.clicks.get(id)?.S ?? 0) > 0);
+      this.placeObject(id, o, posed, this.look.get(id)?.front ?? 0, this.clicks.get(id)?.S ?? 0, id === this.hv.id ? hoverEase(this.hv.s) : 0);
     }
+    this.matter.setChain(inIntro ? 0 : this.flowC);
     this.matter.group.visible = !inIntro && this.matter.anyVisible;
-    if (!inIntro) this.updateHoverPick(s);
+    if (!inIntro) this.updateHoverPick();
 
     // --- poeira: véu discreto (a abertura não usa poeira)
     const du = this.dust.material.uniforms;
@@ -955,11 +1015,11 @@ export class Experience {
   }
 
   /**
-   * Posiciona o conjunto de partículas de um objeto e liga a frente de construção da malha. A faixa de altura (y de mundo)
+   * Posiciona um objeto na população de partículas e liga a frente de construção da malha. A faixa de altura (y de mundo)
    * vem da caixa local das amostras; sem amostras ainda (objeto não pronto) usa a caixa do objeto, e a malha entra mesmo
    * assim.
    */
-  private placeObject(id: Exclude<ObjectId, 'logo'>, o: SolidLike, tl: { pForm: number; pFrag: number; front: number } | null, hover: number) {
+  private placeObject(id: Exclude<ObjectId, 'logo'>, o: SolidLike, posed: boolean, front: number, click: number, hover: number) {
     const box = this.fbox.get(id);
     const matrix = o.group.matrixWorld;
     let y0 = Infinity, y1 = -Infinity;
@@ -976,26 +1036,33 @@ export class Experience {
         y1 = Math.max(y1, this.tmpV.y);
       }
     }
-    const front = tl ? tl.front : FRONT_FULL;
-    setBuildFront(o.dz, front, y0, y1);
-    if (!tl) { this.matter.setObject(id, null); return; }
+    setBuildFront(o.dz, posed ? front : FRONT_FULL, y0, y1);
+    if (!posed) { this.matter.setObject(id, null); return; }
     const sc = this.fitScale.get(id) ?? 1;
     this.matter.setObject(id, {
       matrix, radius: o.radius, radiusWorld: o.radius * sc, y0, y1,
-      seed: o.dz.uDzSeed.value, noiseK: o.dz.uDzNoiseK.value,
-      pForm: tl.pForm, pFrag: tl.pFrag, front, hover,
+      seed: o.dz.uDzSeed.value, noiseK: o.dz.uDzNoiseK.value, front, click,
+      hover: hover > 0.002 && id === this.hv.id ? { x: this.hv.cur.x, y: this.hv.cur.y, z: this.hv.cur.z, w: hover } : undefined,
     });
   }
 
   /* ------------------------------------------------------------------------------ acabamento */
 
-  /** "Acabar": o reflexo do ambiente do objeto acompanha a solidez (sombras já seguem a máscara). */
-  private applyFinish(o: SolidLike, k: number) {
+  /**
+   * Fases finais da formação (PLAN-v7 §3): `finish` (reflexos do ambiente, luz de foco) completo em pForm = 1 e `volume`
+   * (sombra de contato; a sombra projetada vem de `rig.key.shadow.intensity`) consolidando um pouco antes.
+   */
+  private applyFinish(o: SolidLike, finish: number, volume: number) {
     o.group.traverse((c) => {
       const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
       if (!m || !(m as THREE.MeshStandardMaterial).isMeshStandardMaterial) return;
+      if (c.name === 'contact-shadow') {
+        const base = (m.userData.opBase ??= m.opacity);
+        m.opacity = base * volume;
+        return;
+      }
       const base = (m.userData.envBase ??= m.envMapIntensity);
-      m.envMapIntensity = base * (0.25 + 0.75 * k);
+      m.envMapIntensity = base * (0.25 + 0.75 * finish);
     });
   }
 
@@ -1018,18 +1085,32 @@ export class Experience {
     this.ptr.moved = false;
   };
 
+  /** Alvo interativo da página (link, botão, campo...): o clique nele nunca fragmenta o objeto. */
+  private static interactive(t: EventTarget | null) {
+    return t instanceof Element && !!t.closest('a, button, input, textarea, select, summary, label, [role="button"], [contenteditable]');
+  }
+
+  /** Clique (mouse) ou toque: pointerdown + pointerup próximos, curtos e fora de controles da página. */
   private onPointerDown = (e: PointerEvent) => {
-    if (e.pointerType !== 'touch' || this.opts.reducedMotion) return;
-    this.ptr.tapX = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-    this.ptr.tapY = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
-    this.ptr.tapPx = e.clientX;
-    this.ptr.tapPy = e.clientY;
-    this.ptr.tap = true;
+    this.press = { x: e.clientX, y: e.clientY, t: performance.now(), ok: !Experience.interactive(e.target) && e.isPrimary };
+  };
+
+  private onPointerUp = (e: PointerEvent) => {
+    const p = this.press;
+    this.press.ok = false;
+    if (!p.ok || this.opts.reducedMotion) return;
+    if (performance.now() - p.t > CLICK_ZONE.maxMs || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_ZONE.slop) return;
+    this.clickReq = { x: e.clientX, y: e.clientY };
     this.dirty = true;
   };
 
   private interacting() {
-    return this.ptr.inside || this.hv.lin > 0 || this.hv.S > 0 || this.hv.pulse >= 0 || Math.abs(this.follow.yaw) + Math.abs(this.follow.pitch) > 1e-4;
+    return this.ptr.inside || this.hv.s > 0 || this.hv.want || this.clickReq !== null || this.anyClickBusy() || Math.abs(this.follow.yaw) + Math.abs(this.follow.pitch) > 1e-4;
+  }
+
+  private anyClickBusy() {
+    for (const c of this.clicks.values()) if (clickBusy(c)) return true;
+    return false;
   }
 
   /** Seguir o mouse: rotação e translação-alvo amortecidas (lambda 3,5/s), com limites rígidos. */
@@ -1060,26 +1141,31 @@ export class Experience {
     }
   }
 
-  /** Alvos do raycast de entrada: os proxies simplificados e todas as submalhas do grupo (menos a sombra de contato). */
-  private hitList(id: string, o: SolidLike): THREE.Object3D[] {
-    let list = this.hitCache.get(id);
-    if (!list) {
-      list = [...(o.hitMeshes ?? [])];
+  /** Proxies simplificados (entrada, o objeto como unidade) e as submalhas reais (ponto exato na superfície). */
+  private hitLists(id: string, o: SolidLike) {
+    let l = this.hitCache.get(id) as { all: THREE.Object3D[]; real: THREE.Object3D[] } | undefined;
+    if (!l) {
+      const real: THREE.Object3D[] = [];
       o.group.traverse((c) => {
         const m = c as THREE.Mesh;
-        if (m.isMesh && !c.userData.proxy && c.name !== 'contact-shadow') list!.push(c);
+        if (m.isMesh && !c.userData.proxy && c.name !== 'contact-shadow') real.push(c);
       });
-      this.hitCache.set(id, list);
+      l = { all: [...(o.hitMeshes ?? []), ...real], real };
+      this.hitCache.set(id, l as never);
     }
-    return list;
+    return l;
   }
 
-  private rayHits(o: SolidLike, id: string, nx: number, ny: number): boolean {
-    this.ray.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
-    return this.ray.intersectObjects(this.hitList(id, o), false).length > 0;
+  /** Raycast do objeto como uma unidade; devolve se acertou e o ponto exato na superfície real (ou null). */
+  private rayObject(o: SolidLike, id: string, px: number, py: number): { hit: boolean; point: THREE.Vector3 | null } {
+    this.ray.setFromCamera(new THREE.Vector2((px / Math.max(1, window.innerWidth)) * 2 - 1, -((py / Math.max(1, window.innerHeight)) * 2 - 1)), this.camera);
+    const lists = this.hitLists(id, o);
+    if (this.ray.intersectObjects(lists.all, false).length === 0) return { hit: false, point: null };
+    const real = this.ray.intersectObjects(lists.real, false);
+    return { hit: true, point: real.length ? real[0].point : null };
   }
 
-  /** Elipse projetada do casco do objeto (px de viewport), com a folga da histerese (PLAN-v6 §5). */
+  /** Elipse projetada do casco do objeto (px de viewport), com a folga da histerese (PLAN-v7 §4: alvo estável do clique). */
   private hullEllipse(o: SolidLike) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let k = 0; k < 8; k++) {
@@ -1087,90 +1173,97 @@ export class Experience {
       const q = projectPx({ x: this.tmpV.x, y: this.tmpV.y, z: this.tmpV.z }, this.viewport, CAM);
       x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y);
     }
-    return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rx: ((x1 - x0) / 2) * HOVER.ellipse * HOVER.hysteresis, ry: ((y1 - y0) / 2) * HOVER.ellipse * HOVER.hysteresis };
+    return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rx: ((x1 - x0) / 2) * CLICK_ZONE.ellipse * CLICK_ZONE.hysteresis, ry: ((y1 - y0) / 2) * CLICK_ZONE.ellipse * CLICK_ZONE.hysteresis };
+  }
+
+  /** O objeto está inteiro e parado (pronto para hover e clique)? */
+  private isFormed(id: string) {
+    const lk = this.look.get(id);
+    return !!lk && lk.pIn >= 0.999 && lk.mOut <= 0.001;
   }
 
   /**
-   * Hover como fragmentação do objeto inteiro (PLAN-v6 §5), parte 1 (antes do posicionamento): avança S. Sobe em 0,55 s
-   * (easeOutCubic) e desce em 0,9 s (easeInOutCubic); se o objeto deixa de estar inteiro (começou a sair), recolhe em
-   * 0,25 s. Toque: pulso (0,35 s sobe, 0,5 s segura, 1,2 s desce). Sem movimento reduzido.
+   * Parte 1 (antes do posicionamento): avança as máquinas. Clique: fragmentação completa, com bloqueio (flow.ts). Hover:
+   * pequena reação localizada, que segue o cursor e volta em ~0,6 s. Nada é permanente.
    */
-  private updateHoverState(dt: number, inIntro: boolean) {
-    const hv = this.hv;
+  private updateInteraction(dt: number, inIntro: boolean) {
     const reduced = this.opts.reducedMotion;
-    const tl = hv.id ? this.tl.get(hv.id) : undefined;
-    const formed = !inIntro && !reduced && !!tl && tl.pForm >= 0.999 && tl.pFrag <= 0.001;
-    if (!formed) hv.want = false;
-    // fase do ponteiro
-    if (hv.want !== hv.rising) {
-      // inverte a direção sem salto: remapeia o tempo linear para que ease(lin) continue em S
-      hv.rising = hv.want;
-      hv.lin = invertEase(hv.rising ? easeOutCubic : easeInOutCubic, hv.S);
+    for (const id of this.solids.keys()) {
+      const st = this.clicks.get(id);
+      if (!st) continue;
+      const next = clickStep(st, dt, !inIntro && !reduced && this.isFormed(id));
+      if (next.phase === 'idle') this.clicks.delete(id);
+      else this.clicks.set(id, next);
     }
-    const dur = hv.rising ? HOVER.up : formed ? HOVER.down : HOVER.fast;
-    hv.lin = THREE.MathUtils.clamp(hv.lin + (hv.rising ? dt / dur : -dt / dur), 0, 1);
-    const sPtr = hv.rising ? easeOutCubic(hv.lin) : easeInOutCubic(hv.lin);
-    let sPulse = 0;
-    if (hv.pulse >= 0) {
-      hv.pulse += dt;
-      const t = hv.pulse;
-      const [u, h, d] = HOVER.pulse;
-      sPulse = t < u ? easeOutCubic(t / u) : t < u + h ? 1 : 1 - easeInOutCubic(Math.min(1, (t - u - h) / d));
-      if (!formed || t > u + h + d) hv.pulse = -1;
-    }
-    hv.S = Math.max(sPtr, sPulse);
-    if (hv.S < 0.001) hv.S = 0;
-    if (hv.S === 0 && hv.pulse < 0 && !hv.want) { hv.id = null; hv.lin = 0; }
-    if (hv.S > 0) this.dirty = true;
+    const hv = this.hv;
+    const busy = hv.id ? clickBusy(this.clicks.get(hv.id) ?? clickIdle()) : false;
+    if (inIntro || reduced || busy || !hv.id || !this.isFormed(hv.id)) hv.want = false;
+    hv.s = stepHover(hv.s, hv.want, dt);
+    if (hv.s <= 0 && !hv.want) { hv.id = null; hv.has = false; }
+    // o centro segue o cursor (suavizado): exponencial sem deixar atraso perceptível
+    if (hv.has) hv.cur.lerp(hv.tgt, 1 - Math.exp(-dt * HOVER_V7.follow));
+    if (hv.s > 0 || this.anyClickBusy()) this.dirty = true;
   }
 
   /**
-   * Parte 2 (depois das matrizes): escolhe o objeto sob o ponteiro e mantém o hover pela elipse projetada do casco. Ativo
-   * sempre que o objeto estiver inteiro (pForm = 1, pFrag = 0), não só num platô exato. Um raycast por quadro, só com o
-   * ponteiro movido ou a página rolando.
+   * Parte 2 (depois das matrizes): hover (raycast do objeto como unidade, ponto exato na superfície) e clique/toque.
+   * Um raycast por quadro, só com o ponteiro movido ou a página rolando.
    */
-  private updateHoverPick(_s: number) {
+  private updateHoverPick() {
     const hv = this.hv;
-    if (this.opts.reducedMotion) { hv.want = false; this.ptr.tap = false; return; }
+    if (this.opts.reducedMotion) { hv.want = false; this.clickReq = null; this.setCursor(false); return; }
     const formedIds: Exclude<ObjectId, 'logo'>[] = [];
-    for (const [id, o] of this.solids) {
-      const tl = this.tl.get(id);
-      if (tl && o.pivot.visible && tl.pForm >= 0.999 && tl.pFrag <= 0.001) formedIds.push(id);
-    }
-    if (this.fine) {
-      if (!this.ptr.inside) hv.want = false;
-      else if (hv.id && hv.want) {
-        // histerese: continua enquanto o ponteiro estiver na elipse do casco (+ folga), mesmo sem malha para acertar
-        const e = this.hullEllipse(this.solids.get(hv.id)!);
-        const dx = (this.ptr.px - e.cx) / Math.max(1, e.rx), dy = (this.ptr.py - e.cy) / Math.max(1, e.ry);
-        if (dx * dx + dy * dy > 1) hv.want = false;
-      } else {
-        const sy = window.scrollY;
-        if (this.ptr.moved || sy !== hv.scrollY) {
-          this.ptr.moved = false;
-          hv.scrollY = sy;
-          for (const id of formedIds) {
-            if (this.rayHits(this.solids.get(id)!, id, this.ptr.x, this.ptr.y)) {
-              if (hv.id !== id) { hv.id = id; hv.lin = 0; hv.S = 0; hv.rising = true; }
-              hv.want = true;
-              this.dirty = true;
-              break;
-            }
-          }
+    for (const [id, o] of this.solids) if (o.pivot.visible && this.isFormed(id) && !clickBusy(this.clicks.get(id) ?? clickIdle())) formedIds.push(id);
+    let cursor = false;
+    if (this.fine && this.ptr.inside) {
+      const sy = window.scrollY;
+      if (this.ptr.moved || sy !== hv.scrollY || hv.want) {
+        this.ptr.moved = false;
+        hv.scrollY = sy;
+        let found = false;
+        for (const id of formedIds) {
+          const r = this.rayObject(this.solids.get(id)!, id, this.ptr.px, this.ptr.py);
+          if (!r.hit) continue;
+          found = true;
+          cursor = true;
+          if (r.point) {
+            this.tmpV.copy(r.point).applyMatrix4(this.solids.get(id)!.dz.uDzInv.value);
+            if (hv.id !== id) { hv.id = id; hv.s = 0; hv.has = false; }
+            hv.tgt.copy(this.tmpV);
+            if (!hv.has) { hv.cur.copy(hv.tgt); hv.has = true; }
+            hv.want = true;
+          } else hv.want = false;
+          break;
         }
+        if (!found) hv.want = false;
+      } else cursor = hv.want;
+      // objeto fragmentado: o cursor continua "mão" dentro da elipse do casco
+      for (const [id, st] of this.clicks) {
+        if (clickBusy(st) && insideEllipse(this.ptr.px, this.ptr.py, this.hullEllipse(this.solids.get(id as Exclude<ObjectId, 'logo'>)!))) cursor = true;
       }
-    }
-    if (this.ptr.tap) {
-      this.ptr.tap = false;
+    } else hv.want = false;
+    this.setCursor(cursor);
+    if (cursor) this.dirty = true;
+    // clique ou toque: fragmenta o objeto inteiro (cliques durante a fragmentação são ignorados: nunca reiniciam)
+    const req = this.clickReq;
+    if (req) {
+      this.clickReq = null;
       for (const id of formedIds) {
-        if (this.rayHits(this.solids.get(id)!, id, this.ptr.tapX, this.ptr.tapY)) {
-          if (hv.id !== id) { hv.id = id; hv.lin = 0; hv.S = 0; hv.rising = false; hv.want = false; }
-          hv.pulse = 0;
+        if (this.rayObject(this.solids.get(id)!, id, req.x, req.y).hit) {
+          const st = clickStart(this.clicks.get(id) ?? clickIdle(), true, true);
+          if (st.phase !== 'idle') this.clicks.set(id, st);
+          hv.want = false;
           this.dirty = true;
           break;
         }
       }
     }
+  }
+
+  private setCursor(on: boolean) {
+    if (on === this.cursorOn) return;
+    this.cursorOn = on;
+    root().style.cursor = on ? 'pointer' : '';
   }
 
   private updateClosingReveal(on: boolean) {
@@ -1189,6 +1282,7 @@ export class Experience {
     document.removeEventListener('visibilitychange', this.onVisibility);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointerup', this.onPointerUp);
     document.documentElement.removeEventListener('pointerleave', this.onPointerLeave);
     window.removeEventListener('blur', this.onPointerLeave);
     this.pre.cancel();
@@ -1278,18 +1372,32 @@ export class Experience {
         self.advance(dt);
         self.renderer.render(self.scene, self.camera);
       },
-      freezeTime(on) { self.timeFrozen = on; },
+      freezeTime(on) { self.timeFrozen = on; if (on) self.time = 0; },
+      sceneState() {
+        const solids: Record<string, unknown> = {};
+        for (const [id, o] of self.solids) {
+          let env = -1;
+          o.group.traverse((c) => {
+            const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+            if (env < 0 && m && m.isMeshStandardMaterial) env = m.envMapIntensity / ((m.userData.envBase as number) || 1);
+          });
+          solids[id] = { visible: o.pivot.visible, front: self.fronts.get(id) ?? 0, dissolve: o.dz.uDissolve.value, hg: o.dz.uDzHG.value, mode: o.dz.uDzMode.value, dzFront: o.dz.uDzFront.value, env, px: o.pivot.position.x, py: o.pivot.position.y, sc: o.pivot.scale.x };
+        }
+        const sets: Record<string, unknown> = {};
+        self.matter.dumpState(sets);
+        return { scrollY: window.scrollY, s: self.state, target: self.stateTarget, solids, matter: sets, timelines: Object.fromEntries([...self.tl].map(([k, t]) => [k, { pForm: t.pForm, pFrag: t.pFrag, front: t.front }])) };
+      },
       matterVisible() { return self.matter.active; },
       matterInfo() {
         return {
-          particles: self.matter.count, mainVisible: self.matter.group.visible, hoverVisible: self.hv.S > 0.002,
+          particles: self.matter.count, mainVisible: self.matter.group.visible, hoverVisible: self.hv.s > 0.002,
           introParticles: self.introMatter?.count ?? 0, calls: self.renderer.info.render.calls, active: self.matter.activeIds(),
         };
       },
       timelines() {
         const out: ReturnType<DebugApi['timelines']> = {};
         self.updateTimelines();
-        for (const [id, t] of self.tl) out[id] = { read: t.read, pForm: t.pForm, pFrag: t.pFrag, front: t.front, hover: id === self.hv.id ? self.hv.S : 0, stageTop: t.stageTop, titleTop: t.titleTop, stageCy: t.stageTop + t.stageH / 2, stageH: t.stageH, sectionBottom: t.sectionBottom };
+        for (const [id, t] of self.tl) out[id] = { read: t.read, pForm: t.pForm, pFrag: t.pFrag, front: t.front, hover: id === self.hv.id ? hoverEase(self.hv.s) : 0, stageTop: t.stageTop, titleTop: t.titleTop, stageCy: t.stageTop + t.stageH / 2, stageH: t.stageH, sectionBottom: t.sectionBottom };
         return out;
       },
       logoInfo() { return { lin: self.logoLin, vol: self.logoVol, visible: self.logoShown }; },
@@ -1299,9 +1407,12 @@ export class Experience {
         self.ptr.px = x; self.ptr.py = y; self.ptr.inside = inside; self.ptr.moved = inside; self.dirty = true;
       },
       tap(x, y) {
-        self.ptr.tapX = (x / Math.max(1, window.innerWidth)) * 2 - 1;
-        self.ptr.tapY = -((y / Math.max(1, window.innerHeight)) * 2 - 1);
-        self.ptr.tapPx = x; self.ptr.tapPy = y; self.ptr.tap = true; self.dirty = true;
+        self.clickReq = { x, y }; self.dirty = true;
+      },
+      clickState() {
+        const out: Record<string, { phase: string; S: number }> = {};
+        for (const [id, c] of self.clicks) out[id] = { phase: c.phase, S: c.S };
+        return out;
       },
       hoverPoints(id) {
         const o = self.solids.get(id as Exclude<ObjectId, 'logo'>);
@@ -1313,7 +1424,7 @@ export class Experience {
           return { x: q.x, y: q.y };
         });
       },
-      hoverInfo() { return { id: self.hv.id, S: self.hv.S, want: self.hv.want }; },
+      hoverInfo() { return { id: self.hv.id, S: hoverEase(self.hv.s), want: self.hv.want, cursor: self.cursorOn, center: self.hv.cur.toArray() }; },
       introRestart() {
         self.startIntro();
         self.paused = false;

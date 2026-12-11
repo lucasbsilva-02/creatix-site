@@ -9,7 +9,7 @@ import {
   stateFromScroll, stepSpring, TIMELINE, timelineFor, type Anchor, type TimelineRects,
 } from '../src/three/scrollState';
 import { buildRankVolume, orderByHeight, sampleSurface } from '../src/three/sampling';
-import { Matter, MATTER_COMBOS, MATTER_COUNT, MATTER_FORMATIONS } from '../src/three/matter';
+import { MATTER_COMBOS, MATTER_COUNT, MATTER_FORMATIONS } from '../src/three/matter';
 import { buildPhaseTable, FLOW, helixRadius, landingTime, phaseAt, s0, s0Inv, SnakePath, SNAKE_CONTROLS } from '../src/three/ribbon';
 import { INTRO, gradientAt, introDomState, openingRect, sampleMask } from '../src/three/intro';
 import * as THREE from 'three';
@@ -296,21 +296,28 @@ describe('matéria v6: timelines por objeto', () => {
     expect(timelineFor(1440)).toBe(TIMELINE.desktop);
     expect(timelineFor(699)).toBe(TIMELINE.mobile);
     expect(timelineFor(700)).toBe(TIMELINE.desktop);
-    expect(TIMELINE.desktop.enter).toBeCloseTo(0.95, 9);
+    // v7: a janela de formação é ≈ 2× a da v6 (enter 0,95 → 1,4 desktop / 1,1 mobile; piso 0,35 → 0,9 / 0,8)
+    expect(TIMELINE.desktop.enter).toBeCloseTo(1.4, 9);
+    expect(TIMELINE.mobile.enter).toBeCloseTo(1.1, 9);
     expect(TIMELINE.desktop.read).toBeCloseTo(0.4, 9);
     expect(TIMELINE.mobile.read).toBeCloseTo(0.55, 9);
-    expect(TIMELINE.desktop.floorForm).toBeCloseTo(0.35, 9);
+    expect(TIMELINE.desktop.floorForm).toBeCloseTo(0.9, 9);
+    expect(TIMELINE.mobile.floorForm).toBeCloseTo(0.8, 9);
     expect(TIMELINE.desktop.hold).toBeCloseTo(0.2, 9);
     expect(TIMELINE.mobile.hold).toBeCloseTo(0.15, 9);
   });
-  it('formação: começa com o palco já visível, termina exatamente quando o título chega à linha de leitura', () => {
+  it('formação (v7): janela ≈ 1 vh que começa com o palco ainda abaixo da viewport e termina exatamente quando o título chega à linha de leitura', () => {
     const at = layout(sec);
     const rows = scan(at);
     const t = TIMELINE.desktop;
     const yStart = first(rows, (r) => r.pForm > 0);
     const yEnd = first(rows, (r) => r.pForm >= 1);
     const stageVisible = sec.stage - vh;
-    expect(yStart).toBeGreaterThanOrEqual(stageVisible);
+    // v7: começa antes de o palco aparecer (as partículas já estão a caminho), no máximo 0,5 vh antes
+    expect(yStart).toBeLessThan(stageVisible);
+    expect(yStart).toBeGreaterThanOrEqual(stageVisible - 0.5 * vh);
+    expect((yEnd - yStart) / vh).toBeGreaterThanOrEqual(0.85);
+    expect((yEnd - yStart) / vh).toBeLessThanOrEqual(1.15);
     expect(Math.abs(at(yEnd).titleTop - t.read * vh)).toBeLessThanOrEqual(2);
     // monotônica e reversível (função pura do quadro)
     for (let i = 1; i < rows.length; i++) if (rows[i].y < yEnd) expect(rows[i].pForm).toBeGreaterThanOrEqual(rows[i - 1].pForm - 1e-12);
@@ -332,7 +339,7 @@ describe('matéria v6: timelines por objeto', () => {
       for (const r of rows) { expect(r.pFrag).toBeGreaterThanOrEqual(prev - 1e-12); prev = r.pFrag; }
     }
   });
-  it('piso de 0,35 vh: título acima do palco não comprime a formação', () => {
+  it('piso de 0,9 vh (desktop): título acima do palco não comprime a formação', () => {
     const t = TIMELINE.desktop;
     const lay = { stage: 3000 + 400, stageH: 400, title: 3000, secBottom: 3000 + 900 };
     const rows = scan(layout(lay), t);
@@ -388,14 +395,6 @@ describe('matéria v6: timelines por objeto', () => {
         expect(frontLeaving(t0 + 1e-6)).toBeLessThanOrEqual(h + BUILD.jitter * FRONT_FULL + 1e-3);
       }
     }
-  });
-  it('só os conjuntos com formação, fragmentação ou hover em curso são desenhados (platôs e seção 2: nenhum)', () => {
-    expect(Matter.isActive({ pForm: 0, pFrag: 0, hover: 0 })).toBe(false);
-    expect(Matter.isActive({ pForm: 1, pFrag: 0, hover: 0 })).toBe(false);
-    expect(Matter.isActive({ pForm: 1, pFrag: 1, hover: 0 })).toBe(false);
-    expect(Matter.isActive({ pForm: 0.4, pFrag: 0, hover: 0 })).toBe(true);
-    expect(Matter.isActive({ pForm: 1, pFrag: 0.2, hover: 0 })).toBe(true);
-    expect(Matter.isActive({ pForm: 1, pFrag: 0, hover: 0.3 })).toBe(true);
   });
   it('ordenação por altura: índice cresce com h (+1) ou decresce (-1); permutação sem perda', () => {
     const set = sampleSurface(new THREE.BoxGeometry(1, 3, 1), 2000, 9);
