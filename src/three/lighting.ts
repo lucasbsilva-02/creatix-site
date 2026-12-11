@@ -82,7 +82,7 @@ export interface RigOptions {
 }
 
 /** Intensidade do ambiente (reflexos de estúdio): baixa no escuro, um pouco maior no claro (PLAN-v5 §6). */
-export const ENV_INTENSITY = { dark: 0.14, light: 0.2 } as const;
+export const ENV_INTENSITY = { dark: 0.2, light: 0.22 } as const;
 
 /**
  * Luz dramática da marca (PLAN-v6 §6): a cor está na luz, não nos materiais. Key coral (accentA do tema) com no
@@ -90,9 +90,9 @@ export const ENV_INTENSITY = { dark: 0.14, light: 0.2 } as const;
  * Intensidades e misturas ficam aqui para ajuste (e para o dev/objects-solo).
  */
 export const LIGHT_TUNING = {
-  dark: { key: 7.4, rim: 5, kick: 1.6, fill: 0.07, hemi: 0.006 },
-  light: { key: 6.2, rim: 3.6, kick: 1.1, fill: 0.1, hemi: 0.03 },
-  keyWhite: 0.1,
+  dark: { key: 9, rim: 12, kick: 0.5, fill: 0.02, hemi: 0 },
+  light: { key: 7.5, rim: 8, kick: 0.4, fill: 0.04, hemi: 0.01 },
+  keyWhite: 0.45,
   fillMix: 0.5,
 } as const;
 
@@ -169,10 +169,10 @@ export class LightRig {
     this.key.angle = Math.atan((r * (1.3 - 0.3 * drama)) / dist);
     this.key.penumbra = 0.3 + 0.35 * drama;
     // rim: bem atrás e ao lado, quase rasante: só pega a silhueta voltada para trás/direita
-    this.rim.position.set(c.x + r * 5, c.y + r * 1.0, c.z - r * 1.6);
+    this.rim.position.set(c.x + r * 4, c.y + r * 0.8, c.z - r * 3);
     this.rim.target.position.copy(c);
     // kicker: do lado oposto ao rim (esquerda, atrás e baixo), rasante: segunda borda magenta
-    this.kick.position.set(c.x - r * 4.6, c.y - r * 1.0, c.z - r * 1.2);
+    this.kick.position.set(c.x - r * 3.5, c.y - r * 0.8, c.z - r * 3.2);
     this.kick.target.position.copy(c);
     // fill: à frente, à direita e abaixo, fraco
     this.fill.position.set(c.x + r * 3.2, c.y - r * 2.6, c.z + r * 4.5);

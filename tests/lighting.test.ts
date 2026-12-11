@@ -16,10 +16,10 @@ describe('LightRig (luz coral/magenta)', () => {
       rig.setColors(c);
       expect(rig.rim.color.getHex()).toBe(c.accentB.getHex());
       expect(rig.kick.color.getHex()).toBe(c.accentB.getHex());
-      // key = coral com no máximo ~12% de branco: o canal azul continua bem abaixo do vermelho
-      expect(LIGHT_TUNING.keyWhite).toBeLessThanOrEqual(0.12);
-      expect(rig.key.color.r).toBeGreaterThan(rig.key.color.b * 2);
-      expect(rig.hemi.intensity).toBeLessThanOrEqual(0.05);
+      // key = coral + ~45% de branco quente: ainda claramente mais vermelho que azul
+      expect(LIGHT_TUNING.keyWhite).toBeLessThanOrEqual(0.5);
+      expect(rig.key.color.r).toBeGreaterThan(rig.key.color.b * 1.3);
+      expect(rig.hemi.intensity).toBeLessThanOrEqual(0.02);
       expect(rig.kick.intensity).toBeLessThan(rig.rim.intensity);
       expect(rig.envIntensity).toBeLessThanOrEqual(0.25);
     });
