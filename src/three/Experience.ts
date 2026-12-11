@@ -7,9 +7,12 @@ import {
   fallbackRect, fitPointsToRect, fitSphereToRect, mapViewBoxToRect, projectPx, unprojectPx, validRect, worldPerPx,
   type CamParams, type Rect, type Viewport,
 } from './fit';
-import { ease, INTRO, IntroMatter, introSolid } from './intro';
+import { INTRO, IntroMatter, introDomState, rasterizeLockup } from './intro';
+import { IntroDom } from './introDom';
+import { Preloader } from './preload';
 import { Matter, MATTER_COMBOS, MATTER_COUNT, MATTER_PX, type ComboId } from './matter';
 import { buildRankVolume, sampleSurface, type SurfaceSet } from './sampling';
+import { disposeSampler, sampleSurfaceAsync } from './sampleAsync';
 import { LightRig, readSceneColors, type SceneColors, type SceneTheme } from './lighting';
 import {
   buildCenterlineField, buildLogoGeometry, centerlineLength, createLogoDepthMaterial, createLogoMaterial,
@@ -33,7 +36,7 @@ export type Tier = 'high' | 'mobile' | 'low';
 export interface ExperienceOptions {
   tier: Tier;
   reducedMotion: boolean;
-  /** Chamado 0,6 s depois da troca para o SVG, no fim da abertura. */
+  /** Chamado ao fim da abertura (depois do FLIP do lockup): a página libera o cabeçalho e o texto do hero. */
   onIntroDone?: () => void;
   /** Pula a abertura (ex.: o 3D demorou e a interface já foi liberada). */
   skipIntro?: boolean;
@@ -59,6 +62,12 @@ interface DebugApi {
   debugBounds(): { id: string; bounds: Rect; stage: Rect | null; viewport: Viewport }[];
   info(): { calls: number; triangles: number; frameMs: number; dpr: number; state: number; logoMode: string };
   introSeek(t: number): void;
+  /** posiciona as partículas da abertura em t sem desenhar; devolve as posições (px CSS, x e y intercalados) */
+  introPositions(t: number): Float32Array;
+  /** estado do pré-carregamento */
+  preload(): { criticalReady: boolean; allReady: boolean; stats: { id: string; group: string; ms: number; sync: boolean }[]; marks: Record<string, number> };
+  /** força `criticalReady` verdadeiro/falso (null = valor real) para testar o gate de carregamento */
+  forceCritical(on: boolean | null): void;
   /** posiciona o estado contínuo (sem mola) e desenha; para sequências de quadros */
   seek(s: number): void;
   /** partículas com alfa ≥ 0,5 no estado s (réplica em CPU) */
@@ -128,6 +137,18 @@ export class Experience {
   private introSpeed = 1;
   private introSpeedTarget = 1;
   private handoffDone = false;
+  private introDom: IntroDom | null = null;
+  /** relógio de parede (respiração da espera) e tempo já esperado pelo carregamento crítico */
+  private wall = 0;
+  private holdClock = 0;
+  private breath = 0;
+  private skipping = false;
+  private forceCrit: boolean | null = null;
+  private pre = new Preloader(8);
+  private highlight = -1;
+  private sets = new Map<string, ReturnType<typeof sampleSurface>>();
+  private sampling = new Map<string, Promise<void>>();
+  private sampleArgs = new Map<string, () => ReturnType<typeof sampleSurface>>();
   private logoMode: 'dom' | 'webgl' | '' = '';
   private lockMode: 'webgl' | 'dom' | null = null;
   private closingRevealed = false;
@@ -160,6 +181,7 @@ export class Experience {
   };
 
   constructor(private canvas: HTMLCanvasElement, private opts: ExperienceOptions) {
+    performance.mark('scene-start');
     this.tier = TIERS[opts.tier];
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -187,12 +209,8 @@ export class Experience {
     this.rig = new LightRig({ shadowSize: this.tier.shadow });
     this.scene.add(this.rig.group);
 
-    // Reflexos sutis: ambiente de estúdio pré-filtrado, bem baixo.
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = envTex;
+    // (o ambiente de estúdio pré-filtrado é uma tarefa crítica do pré-carregamento: ver registerPreload)
     this.scene.environmentIntensity = 0.2;
-    pmrem.dispose();
 
     // --- logo -------------------------------------------------------------------------------------
     this.logoGeo = buildLogoGeometry({ bevelSegments: this.tier.bevel, tolerance: this.tier.tol });
@@ -218,14 +236,7 @@ export class Experience {
     }
     this.logoU.uSoft.value = 0.004;
 
-    // --- objetos sólidos --------------------------------------------------------------------------
-    const q = QUALITY[opts.tier];
-    for (const id of Object.keys(HOME) as (keyof typeof HOME)[]) {
-      const o = buildSolid(id, q, this.tier.shadow > 0) as SolidLike;
-      o.pivot.visible = false;
-      this.world.add(o.pivot);
-      this.solids.set(id, o);
-    }
+    // --- objetos sólidos: construídos pelo pré-carregamento (registerPreload), crítico o do estado 3 ------
 
     // --- poeira -----------------------------------------------------------------------------------
     this.dust = new Dust(this.tier.dust);
@@ -237,7 +248,6 @@ export class Experience {
     const combo = forced && forced in MATTER_COMBOS ? MATTER_COMBOS[forced as ComboId] : null;
     this.matter = new Matter({ count: combo?.count ?? MATTER_COUNT[opts.tier], px: combo?.px ?? MATTER_PX[opts.tier], fov: CAM.fov, camZ: CAM.z }, this.logoU);
     this.scene.add(this.matter.points, this.matter.hoverPoints);
-    this.buildFormations();
     this.fine = !opts.reducedMotion && window.matchMedia('(pointer: fine)').matches;
     window.addEventListener('pointermove', this.onPointerMove, { passive: true });
     window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
@@ -249,27 +259,104 @@ export class Experience {
     window.addEventListener('resize', this.resize);
     document.addEventListener('visibilitychange', this.onVisibility);
 
+    this.registerPreload();
     if (opts.reducedMotion || opts.skipIntro) this.finishIntro(false);
     else this.startIntro();
+    this.pre.start();
 
     if (import.meta.env?.DEV) this.installDebug();
   }
 
   /* ------------------------------------------------------------------------------ construção */
 
-  private buildFormations() {
+  /**
+   * Pré-carregamento em fatias (PLAN-v5 §2). Críticas (`criticalReady`): ambiente de estúdio, logo (amostras e
+   * volume de rank), nuvem, objeto e amostras do estado 3 e compilação dos shaders da cena. Tardias (≤ 8 ms por
+   * fatia, em requestIdleCallback, na ordem de uso): objetos e amostras dos estados 4–8.
+   */
+  private registerPreload() {
     const n = this.tier.dust;
     const nm = this.matter.count;
-    // poeira: só a nuvem e o vórtice de compatibilidade (a v5 não a desenha nas transições)
-    this.dust.setSamples('cloud', cloudSamples(n));
-    this.dust.setSamples('vortex', vortexSamples(n));
-    // matéria: amostras de superfície + volume de rank (legado/abertura) para cada malha
-    const logoSet = sampleSurface(this.logoGeo, nm, 3, 4);
-    this.bakeFormation('logo', logoSet, new THREE.Vector3(0, 1, 0));
-    this.dust.setSamples('logo', logoSet.pos.subarray(0, n * 3));
-    applyRankVolume(this.logoDz, buildRankVolume(logoSet), logoSet.radius);
-    for (const [id, o] of this.solids) this.bakeObject(id, o);
+    const q = QUALITY[this.opts.tier];
+    const add = (group: string, id: string, critical: boolean, run: (sync: boolean) => void | Promise<void>) => this.pre.add({ id, group, critical, run });
+
+    // A amostragem (a parte mais cara) roda num Worker; a thread principal só grava os resultados. `kick` dispara,
+    // `settle` espera (ou, se alguém precisa agora, calcula na hora).
+    const kick = (id: string, geo: () => THREE.BufferGeometry, seed: number, role: number, sync: boolean) => {
+      this.sampleArgs.set(id, () => sampleSurface(geo(), nm, seed, role));
+      if (sync) return;
+      const p = sampleSurfaceAsync(geo(), nm, seed, role).then((set) => { if (this.sampling.has(id)) this.sets.set(id, set); });
+      this.sampling.set(id, p);
+    };
+    const settle = async (id: string, sync: boolean) => {
+      if (!this.sets.has(id)) {
+        const p = this.sampling.get(id);
+        if (p && !sync) await p;
+        if (!this.sets.has(id)) this.sets.set(id, this.sampleArgs.get(id)!());
+      }
+      this.sampling.delete(id);
+      return this.sets.get(id)!;
+    };
+
+    const solidTasks = (id: Exclude<ObjectId, 'logo'>, critical: boolean, compile: boolean) => {
+      add(id, `${id}:mesh`, critical, () => {
+        const o = buildSolid(id, q, this.tier.shadow > 0) as SolidLike;
+        o.pivot.visible = false;
+        o.setColors(this.colors);
+        if (id === 'processo') o.setHighlight?.(this.highlight);
+        this.world.add(o.pivot);
+        this.solids.set(id, o);
+      });
+      add(id, `${id}:samples`, critical, (sync) => kick(id, () => this.solids.get(id)!.surface, 100 + HOME[id], 0, sync));
+      if (compile) add(id, `${id}:compile`, false, () => this.compileObject(id));
+      add(id, `${id}:formation`, critical, async (sync) => {
+        const set = await settle(id, sync);
+        this.bakeObjectFormation(id, set);
+        this.dust.setSamples(id, set.pos.subarray(0, n * 3));
+      });
+      add(id, `${id}:rank`, critical, () => {
+        const set = this.sets.get(id)!;
+        applyRankVolume(this.solids.get(id)!.dz, buildRankVolume(set), set.radius);
+        this.sets.delete(id);
+        this.sampleArgs.delete(id);
+      });
+    };
+
+    // críticas, na ordem em que o trabalho da thread principal e o do Worker se sobrepõem
+    add('logo', 'logo:samples', true, (sync) => kick('logo', () => this.logoGeo, 3, 4, sync));
+    solidTasks('software', true, false);
+    add('shared', 'env', true, () => {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+    });
+    add('cloud', 'cloud', true, () => {
+      this.dust.setSamples('cloud', cloudSamples(n));
+      this.dust.setSamples('vortex', vortexSamples(n));
+    });
+    add('logo', 'logo:formation', true, async (sync) => {
+      const set = await settle('logo', sync);
+      this.bakeFormation('logo', set, new THREE.Vector3(0, 1, 0));
+      this.dust.setSamples('logo', set.pos.subarray(0, n * 3));
+    });
+    add('logo', 'logo:rank', true, () => {
+      const set = this.sets.get('logo')!;
+      applyRankVolume(this.logoDz, buildRankVolume(set), set.radius);
+      this.sets.delete('logo');
+      this.sampleArgs.delete('logo');
+    });
+    // todos os shaders da cena (logo, objeto do estado 3, matéria, poeira, abertura) compilam antes do criticalReady
+    add('shared', 'compile', true, () => this.compileVisible());
+    // tardias, na ordem de uso (estados 4–8)
+    for (const id of Object.keys(HOME) as (keyof typeof HOME)[]) if (id !== 'software') solidTasks(id, false, true);
+
+    this.pre.onCritical = () => {
+      performance.mark('critical-ready');
+      this.dirty = true;
+    };
+    this.pre.onAll = () => performance.mark('all-ready');
   }
+
 
   /** Grava a formação na matéria e guarda a caixa local (para as alturas da frente de construção). */
   private bakeFormation(id: FormationId, set: SurfaceSet, up: THREE.Vector3) {
@@ -277,36 +364,82 @@ export class Experience {
     this.fbox.set(id, new THREE.Box3(set.min.clone(), set.max.clone()));
   }
 
-  /** Amostra, ordena por altura (eixo vertical de tela do grupo) e grava um objeto sólido. */
-  private bakeObject(id: Exclude<ObjectId, 'logo'>, o: SolidLike) {
-    const n = this.tier.dust;
-    const set = sampleSurface(o.surface, this.matter.count, 100 + HOME[id], 0);
+  /** Ordena as amostras de um objeto pela altura (eixo vertical de tela do grupo) e grava a formação. */
+  private bakeObjectFormation(id: Exclude<ObjectId, 'logo'>, set: SurfaceSet) {
+    const o = this.solids.get(id)!;
     o.pivot.updateMatrixWorld(true);
     const up = new THREE.Vector3(0, 1, 0).transformDirection(new THREE.Matrix4().copy(o.group.matrixWorld).invert());
     this.bakeFormation(id, set, up);
-    this.dust.setSamples(id, set.pos.subarray(0, n * 3));
-    applyRankVolume(o.dz, buildRankVolume(set), set.radius);
   }
 
-  /** O objeto já tem amostras de matéria? Sem elas ele entra só por frente de malha (sem formação por partículas). */
+  /** O objeto tem amostras de matéria? Sem elas ele entra só pela frente da malha (sem formação por partículas). */
   isFormationReady(id: FormationId) {
     return this.matter.hasFormation(id);
   }
 
+  /** Compila (em paralelo, quando o driver permite) todos os programas da cena, mesmo dos objetos ocultos. */
+  private compileVisible(): Promise<void> {
+    const saved: [THREE.Object3D, boolean][] = [];
+    this.scene.traverse((o) => { saved.push([o, o.visible]); o.visible = true; });
+    const p = this.renderer.compileAsync(this.scene, this.camera).then(() => {}, () => {});
+    for (const [o, v] of saved) o.visible = v;
+    return p;
+  }
+
+  private compileObject(id: Exclude<ObjectId, 'logo'>): Promise<void> {
+    const o = this.solids.get(id);
+    if (!o) return Promise.resolve();
+    const saved: [THREE.Object3D, boolean][] = [];
+    o.pivot.traverse((c) => { saved.push([c, c.visible]); c.visible = true; });
+    const p = this.renderer.compileAsync(o.pivot, this.camera, this.scene).then(() => {}, () => {});
+    for (const [c, v] of saved) c.visible = v;
+    return p;
+  }
+
+  /** O recurso (logo, nuvem ou objeto sólido) já foi construído e amostrado? Quem precisar antes pode chamar ensureReady. */
+  isReady(id: ObjectId | 'cloud'): boolean {
+    return this.pre.isReady(id);
+  }
+
+  /** Constrói agora (síncrono) o que falta de `id`; a navegação nunca espera por isso, só engasga uma vez. */
+  ensureReady(id: ObjectId | 'cloud') {
+    if (this.pre.isReady(id)) return;
+    this.pre.ensure(id);
+  }
+
+  /** Pré-carregamento crítico concluído (a abertura só termina a formação depois disso). */
+  get criticalReady() {
+    return this.pre.criticalReady;
+  }
+
   private startIntro() {
     this.disposeIntro();
-    this.introMatter = new IntroMatter(this.opts.tier, this.logoGeo, this.logoDz, this.ribbonShared);
+    const masks = rasterizeLockup(1);
+    if (!masks) {
+      this.finishIntro(true);
+      return;
+    }
+    root().classList.add('intro-3d');
+    this.introDom = new IntroDom();
+    this.introMatter = new IntroMatter(this.opts.tier, masks);
+    this.introDom.setMask(masks.canvas);
     this.scene.add(this.introMatter.points);
     this.introDone = false;
     this.handoffDone = false;
     this.introClock = 0;
+    this.holdClock = 0;
+    this.breath = 0;
+    this.skipping = false;
     this.introSpeed = this.introSpeedTarget = 1;
     this.logoU.uHead.value = 2;
-    this.setLogoMode('webgl');
+    this.setLogoMode('dom');
     root().classList.remove('lockup-reveal');
   }
 
   private disposeIntro() {
+    this.introDom?.clear();
+    this.introDom = null;
+    root().classList.remove('intro-3d');
     if (!this.introMatter) return;
     this.scene.remove(this.introMatter.points);
     this.introMatter.dispose();
@@ -319,7 +452,23 @@ export class Experience {
     this.disposeIntro();
     this.logoU.uHead.value = 2;
     this.dirty = true;
+    performance.mark('intro-done');
     if (callDone) this.opts.onIntroDone?.();
+  }
+
+  /** Quadro da abertura: partículas, lockup plano em DOM, brilho e FLIP (tudo função do relógio `t`). */
+  private updateIntro(t: number) {
+    const im = this.introMatter, dom = this.introDom;
+    if (!im || !dom) return;
+    const vp = this.viewport;
+    const L = dom.layout(vp.w, vp.h);
+    dom.apply(introDomState(t), L.hero, L.open);
+    im.update(t, { vw: vp.w, vh: vp.h, rect: L.open, dpr: this.dpr, wpp: worldPerPx(0, vp, CAM), breath: this.breath, wall: this.wall });
+    if (!this.handoffDone && t >= INTRO.solidStart) {
+      this.handoffDone = true;
+      root().classList.add('lockup-reveal');
+    }
+    if (t >= INTRO.done) this.finishIntro(true);
   }
 
   /* ------------------------------------------------------------------------------------ API */
@@ -332,6 +481,7 @@ export class Experience {
 
   /** Etapa ativa do processo (0–4); -1 = nenhuma. */
   setHighlight(i: number) {
+    this.highlight = i;
     this.solids.get('processo')?.setHighlight?.(i);
   }
 
@@ -367,9 +517,11 @@ export class Experience {
     cancelAnimationFrame(this.raf);
   }
 
-  /** Acelera a abertura (wheel/toque/tecla): velocidade ×4, com rampa (sem salto). */
+  /** Pula a abertura (wheel/toque/tecla): velocidade ×6 com rampa (sem salto) e sem esperar o carregamento. */
   skipIntro() {
-    if (!this.introDone) this.introSpeedTarget = 4;
+    if (this.introDone) return;
+    this.introSpeedTarget = 6;
+    this.skipping = true;
   }
 
   private onVisibility = () => {
@@ -422,7 +574,7 @@ export class Experience {
 
   private tick = (now: number) => {
     if (!this.running) return;
-    const dt = Math.min(0.05, (now - this.last) / 1000);
+    const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
     this.last = now;
     if (!this.paused) {
       const t0 = performance.now();
@@ -480,7 +632,14 @@ export class Experience {
     const inIntro = !this.introDone;
     if (inIntro) {
       this.introSpeed += (this.introSpeedTarget - this.introSpeed) * (1 - Math.exp(-dt * 6));
-      this.introClock += dt * this.introSpeed;
+      this.wall += dt;
+      // Gate de carregamento: a formação para em ~85% (holdAt) e as partículas respiram no lugar até o
+      // criticalReady (no máximo +6 s). O relógio só para; nada volta.
+      const ready = this.forceCrit ?? this.pre.criticalReady;
+      const holding = !ready && !this.skipping && this.introClock >= INTRO.holdAt && this.holdClock < INTRO.holdMax;
+      if (holding) this.holdClock += dt;
+      else this.introClock += dt * this.introSpeed;
+      this.breath += ((holding ? 1 : 0) - this.breath) * (1 - Math.exp(-dt * 4));
     }
 
     const settled = !inIntro && s === this.stateTarget && !this.interacting();
@@ -504,6 +663,14 @@ export class Experience {
     }
     const solids = new Set<Exclude<ObjectId, 'logo'>>();
     for (const id of ids) if (id !== 'logo') solids.add(id);
+    // nunca bloquear: o que o visitante alcançou antes de o pré-carregamento terminar é construído agora
+    if (!inIntro) {
+      for (const id of ids) {
+        const restingLogo = id === 'logo' && (s < 0.02 || s > 10.98);
+        if (!restingLogo && !this.pre.isReady(id)) this.pre.ensure(id);
+      }
+      if (s > 0.5 && !this.pre.isReady('cloud')) this.pre.ensure('cloud');
+    }
     return { logo: inIntro || ids.has('logo'), solids };
   }
 
@@ -562,19 +729,13 @@ export class Experience {
     const inIntro = !this.introDone;
     this.updateFollow(dt, inIntro);
 
-    // --- câmera da abertura: dolly suave + pequena rolagem que se desfaz
-    if (inIntro) {
-      const e = ease(t / INTRO.landEnd);
-      this.camera.position.z = CAM.z + 2.6 * (1 - e);
-      this.camera.rotation.z = 0.05 * (1 - e);
-    } else {
-      this.camera.position.z = CAM.z;
-      this.camera.rotation.z = 0;
-    }
+    // --- câmera fixa (a abertura v5 mapeia px CSS direto no plano z = 0)
+    this.camera.position.z = CAM.z;
+    this.camera.rotation.z = 0;
 
     // --- logo
     const logoFrontV = inIntro ? 0 : logoFront(s);
-    const logoDissolveV = inIntro ? 1 - introSolid(t) : dissolveFromFront(logoFrontV);
+    const logoDissolveV = inIntro ? 1 : dissolveFromFront(logoFrontV);
     const vol = inIntro ? 0 : logoVolume(s);
     // um único progresso p (easeInOutSine) cobre o vão 0→1: volume, perspectiva, luz e posição saem todos dele
     const lp = inIntro ? 0 : logoProgress(s);
@@ -618,23 +779,11 @@ export class Experience {
     const atRest = flatNow && (nearAnchor || (inIntro && this.handoffDone));
     const wantDom = atRest && Math.abs(ry) < 0.002 && Math.abs(rx) < 0.002;
     this.logoMesh.visible = (needed.logo || inIntro) && logoDissolveV < 0.999 && !(wantDom && this.lockMode !== 'webgl');
-    this.setLogoMode(wantDom ? 'dom' : 'webgl');
+    this.setLogoMode(inIntro || wantDom ? 'dom' : 'webgl');
     this.updateClosingReveal(wantDom && s > 5);
 
-    // --- abertura: fluxos de partículas, poeira rarefeita, entrega ao SVG
-    let dustIntro: { mix: number; alpha: number } | null = null;
-    if (inIntro) {
-      this.introMatter?.update(t, this.dpr);
-      dustIntro = {
-        mix: 0,
-        alpha: 0.5 * smoothstep(INTRO.dustIn, 2.2, t) * (1 - smoothstep(4.6, INTRO.dustOut, t)),
-      };
-      if (!this.handoffDone && t >= INTRO.handoff) {
-        this.handoffDone = true;
-        root().classList.add('lockup-reveal');
-      }
-      if (t >= INTRO.done) this.finishIntro(true);
-    }
+    // --- abertura: partículas, lockup plano em DOM, brilho e FLIP
+    if (inIntro) this.updateIntro(t);
 
     // --- objetos sólidos (os necessários na transição são sempre encaixados: a matéria usa as matrizes deles)
     let focus: { c: THREE.Vector3; r: number; drama: number } | null = null;
@@ -699,14 +848,13 @@ export class Experience {
       this.updateHover(dt, s);
     }
 
-    // --- poeira: véu discreto
+    // --- poeira: véu discreto (a abertura não usa poeira)
     const du = this.dust.material.uniforms;
     du.uTime.value = this.time;
     du.uReduced.value = reduced ? 1 : 0;
     du.uSpin.value = this.time * 0.55;
-    if (dustIntro) {
-      this.dust.setPair('vortex', 'vortex', 0);
-      this.dust.setAlpha(dustIntro.alpha);
+    if (inIntro) {
+      this.dust.setAlpha(0);
     } else {
       const pair = dustPair(s);
       this.dust.setPair(pair.from, pair.to, pair.mix);
@@ -901,6 +1049,8 @@ export class Experience {
     window.removeEventListener('pointerdown', this.onPointerDown);
     document.documentElement.removeEventListener('pointerleave', this.onPointerLeave);
     window.removeEventListener('blur', this.onPointerLeave);
+    this.pre.cancel();
+    disposeSampler();
     this.disposeIntro();
     this.matter.dispose();
     this.dust.dispose();
@@ -953,9 +1103,27 @@ export class Experience {
         self.paused = true;
         if (self.introDone) self.startIntro();
         self.introClock = t;
+        self.breath = 0;
         self.advance(0);
         self.renderer.render(self.scene, self.camera);
       },
+      introPositions(t) {
+        self.paused = true;
+        if (self.introDone) self.startIntro();
+        self.introClock = t;
+        self.breath = 0;
+        self.advance(0);
+        return self.introMatter ? self.introMatter.px.slice() : new Float32Array(0);
+      },
+      preload() {
+        const marks: Record<string, number> = {};
+        for (const n of ['scene-start', 'critical-ready', 'intro-done', 'all-ready']) {
+          const m = performance.getEntriesByName(n, 'mark').pop();
+          if (m) marks[n] = Math.round(m.startTime);
+        }
+        return { criticalReady: self.pre.criticalReady, allReady: self.pre.allReady, stats: self.pre.stats.map((x) => ({ ...x })), marks };
+      },
+      forceCritical(on) { self.forceCrit = on; },
       seek(st) {
         self.paused = true;
         self.stateTarget = st;

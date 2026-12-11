@@ -69,7 +69,7 @@
   --r: 3px;
   /* zona de transição entre seções com objeto (PLAN-v4 §5): cerca de 60–80 svh no desktop */
   --zone: 66svh;
-  --zone-sm: 40svh;
+  --zone-sm: 120svh;
 }
 
 *,
@@ -261,6 +261,42 @@ html.intro-out .topbar {
     opacity 0.9s ease-out,
     transform 0.9s ease-out,
     visibility 0s;
+}
+/* só depois do FLIP: cabeçalho primeiro, depois título e texto do hero em escalonamento de 0,6 s */
+html.js.intro-out #inicio .reveal {
+  transition-delay: calc(0.15s + var(--d, 0ms) * 2.5);
+}
+
+/* abertura v5 (3D): o lockup oficial plano do hero entra por cima das partículas, recebe o brilho e faz o FLIP do
+   retângulo de abertura (maior, centrado) ao lugar do hero. Tudo vem de variáveis CSS escritas pela cena (introDom.ts). */
+html.intro-3d #inicio .lockup--hero {
+  opacity: var(--lk-o, 0);
+  transform: var(--lk-tf, none);
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+}
+html.intro-3d.intro .lockup__word {
+  clip-path: inset(0);
+  transition: none;
+}
+/* reflexo especular estreito e diagonal, recortado pela silhueta do lockup (máscara gerada do SVG oficial) */
+html.intro-3d #inicio .lockup--hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-mask-image: var(--lk-mask, none);
+  mask-image: var(--lk-mask, none);
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  background: linear-gradient(
+    112deg,
+    transparent 0 46.5%,
+    rgb(255 255 255 / var(--lk-go, 0)) 50%,
+    transparent 53.5% 100%
+  );
+  background-size: 300% 100%;
+  background-position: calc(var(--lk-gp, 1) * 100%) 0;
 }
 @media (prefers-reduced-motion: reduce) {
   html.intro {
@@ -1701,7 +1737,7 @@ html.dbg-stages .stage::after {
     --pb: 2.5rem;
     --pad: clamp(1.1rem, 5.2vw, 1.75rem);
     --zone: 45svh;
-    --zone-sm: 30svh;
+    --zone-sm: 90svh;
   }
 
   /* cabeçalho: lockup + Contato + menu */

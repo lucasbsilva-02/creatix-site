@@ -72,8 +72,11 @@ function supportsWebGL2(): boolean {
 
 /* ------------------------------------------------------------------ abertura */
 
-/** O 3D tem 2,0 s para começar (PLAN-v4 §3); depois disso a abertura curta em DOM assume. */
-const LOAD_BUDGET_MS = 2000;
+/**
+ * O 3D tem 3,0 s para começar (o chunk three é o primeiro item do loading; PLAN-v5 §2); depois disso a abertura
+ * curta em DOM assume. Com o 3D ativo, a abertura em si espera o criticalReady (gate dentro da cena).
+ */
+const LOAD_BUDGET_MS = 3000;
 /** Duração da abertura curta de fallback. */
 const FALLBACK_INTRO_MS = 1200;
 /** Duração da abertura com movimento reduzido. */
@@ -84,7 +87,7 @@ let sceneStarted = false;
 let fallbackTimer = 0;
 let fallbackTaken = false;
 
-/** intro → intro-out (900 ms: cabeçalho e título do hero entram) → nada. */
+/** intro → intro-out (cabeçalho e título do hero entram, em escalonamento, só depois do FLIP do lockup) → nada. */
 function endIntro() {
   if (introEnded) return;
   introEnded = true;
@@ -94,7 +97,7 @@ function endIntro() {
   window.removeEventListener('keydown', onIntroInput);
   root.classList.add('intro-out');
   root.classList.remove('intro');
-  window.setTimeout(() => root.classList.remove('intro-out'), 900);
+  window.setTimeout(() => root.classList.remove('intro-out'), 1800);
   onIntroEndCb();
 }
 
@@ -193,8 +196,8 @@ export function initScene(opts: { onIntroEnd: () => void }): SceneBridge {
   if (document.readyState === 'complete') idle(startScene);
   else window.addEventListener('load', () => idle(startScene), { once: true });
 
-  // Nunca deixa a página presa na abertura.
-  window.setTimeout(endIntro, 15000);
+  // Nunca deixa a página presa na abertura (≈ 9 s de abertura + até 6 s de espera pelo carregamento + o chunk).
+  window.setTimeout(endIntro, 26000);
   document.addEventListener('creatix:themechange', () => experience?.refreshTheme());
   return {
     update: (y) => experience?.setState(stateFromScroll(y, anchors)),

@@ -1,34 +1,34 @@
 import * as THREE from 'three';
-import { LOGO_GRADIENT, SYMBOL_VIEWBOX } from '../brand/logo';
-import { DZ_NOISE_GLSL, type DissolveUniforms } from './dissolve';
-import { centerlinePointAt, LOGO_K, SYM_CX, SYM_CY } from './logo3d';
-import { MATTER_COUNT } from './matter';
-import { buildRibbonPath, headParam, pathTexture, PATH_SAMPLES, ribbonSpecs, writeTime, type RibbonPath } from './ribbon';
-import { mulberry32, sampleSurface } from './sampling';
+import { LOCKUP_VIEWBOX, LOGO_GRADIENT, SYMBOL_BOX_IN_LOCKUP, SYMBOL_PATHS, WORDMARK_BOX, WORDMARK_PATH, SYMBOL_VIEWBOX } from '../brand/logo';
+import { centerlinePointAt } from './logo3d';
+import { buildPhaseTable, FLOW, helixRadius, landingEnd, landingTime, phaseAt, s0, SnakePath, SNAKE_CONTROLS, type PathSample } from './ribbon';
+import { mulberry32 } from './sampling';
+import type { Rect } from './fit';
 
 /**
- * Linha do tempo da abertura v4 (segundos, ≈ 8,0 s). A faixa é feita só de partículas (IntroMatter); tudo é
- * construído em unidades locais da logo e filho do pivot dela, então escala com o palco do estado 0.
+ * Abertura v5 (PLAN-v5 §2), relógio em segundos. Um único sistema de partículas: nascimento gradual (P1), espiral
+ * (P2), serpente pelo spline (P3), formação do lockup oficial (P4) e, só então, o SVG plano assume e o FLIP leva o
+ * lockup ao lugar do hero (P5). O relógio pausa em `holdAt` enquanto o carregamento crítico não terminou.
  */
 export const INTRO = {
-  /** cor base pura */
-  empty: 0.5,
-  /** poeira rarefeita aparece e gira */
-  dustIn: 0.5,
-  dustOut: 6.4,
-  /** os fluxos de partículas entram em cena e viram faixas helicoidais */
-  bandStart: 1.15,
-  /** a cabeça das faixas chega ao símbolo e começa a escrevê-lo */
-  writeStart: 4.1,
-  /** última partícula pousada */
-  landEnd: 6.4,
-  /** a malha plana (unlit) cresce a partir das arestas e as partículas somem nela */
-  solidStart: 6.4,
-  solidEnd: 6.9,
-  /** troca para o SVG, revelação do wordmark */
-  handoff: 7.0,
-  /** entrega para a página (intro-out) */
-  done: 8.0,
+  /** a última partícula pousa */
+  landEnd: landingEnd(),
+  /** a formação para em ~85% (a partir daqui espera o criticalReady) */
+  holdAt: landingTime(0.85, 0.93),
+  /** tempo máximo extra de espera pelo carregamento */
+  holdMax: 6,
+  /** o SVG plano entra por baixo (fade rápido) e as partículas encolhem para dentro dele */
+  solidStart: landingEnd() + 0.05,
+  solidFadeEnd: landingEnd() + 0.3,
+  shrinkEnd: landingEnd() + 0.45,
+  /** brilho especular diagonal (0,8 s), 0,5 s depois da logo completa */
+  glintStart: landingEnd() + 0.45 + 0.5,
+  glintEnd: landingEnd() + 0.45 + 0.5 + 0.8,
+  /** FLIP do retângulo de abertura para o do hero (1,2 s), 0,3 s depois do brilho */
+  flipStart: landingEnd() + 0.45 + 0.5 + 0.8 + 0.3,
+  flipEnd: landingEnd() + 0.45 + 0.5 + 0.8 + 0.3 + 1.2,
+  /** entrega para a página (intro-out): header e texto do hero entram */
+  done: landingEnd() + 0.45 + 0.5 + 0.8 + 0.3 + 1.2,
 };
 
 export const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
@@ -39,9 +39,44 @@ export function ease(t: number) {
   const sine = -(Math.cos(Math.PI * t) - 1) / 2;
   return cubic * 0.5 + sine * 0.5;
 }
+export const easeInOutCubic = (t: number) => {
+  t = clamp01(t);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+};
+const easeInOutSine = (t: number) => -(Math.cos(Math.PI * clamp01(t)) - 1) / 2;
+const smoothstep = (a: number, b: number, v: number) => {
+  const t = clamp01((v - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
 
-/** Solidez (0..1) da logo plana durante a abertura. */
-export const introSolid = (t: number) => ease((t - INTRO.solidStart) / (INTRO.solidEnd - INTRO.solidStart));
+/** Estado do DOM do lockup durante a abertura, função só do relógio. */
+export interface IntroDomState {
+  /** opacidade do lockup SVG plano (por cima das partículas) */
+  lockup: number;
+  /** progresso do brilho (0..1) ou -1 fora da janela */
+  glint: number;
+  /** progresso do FLIP 0..1 já com easeInOutCubic (0 = retângulo de abertura, 1 = hero) */
+  flip: number;
+  /** partículas: escala de encolhimento (1 → 0) */
+  shrink: number;
+}
+
+export function introDomState(t: number): IntroDomState {
+  return {
+    lockup: smoothstep(INTRO.solidStart, INTRO.solidFadeEnd, t),
+    glint: t >= INTRO.glintStart && t <= INTRO.glintEnd ? (t - INTRO.glintStart) / (INTRO.glintEnd - INTRO.glintStart) : -1,
+    flip: easeInOutCubic((t - INTRO.flipStart) / (INTRO.flipEnd - INTRO.flipStart)),
+    shrink: 1 - easeInOutSine((t - INTRO.solidStart - 0.05) / (INTRO.shrinkEnd - INTRO.solidStart - 0.05)),
+  };
+}
+
+/** Retângulo do lockup de abertura (maior e centrado), a partir do retângulo natural do hero. */
+export function openingRect(hero: Rect, vw: number, vh: number): Rect {
+  const ar = hero.w > 0 && hero.h > 0 ? hero.w / hero.h : LOCKUP_VIEWBOX[2] / LOCKUP_VIEWBOX[3];
+  const w = Math.max(hero.w, Math.min(vw * 0.88, 920, hero.w * 1.7));
+  const h = w / ar;
+  return { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
+}
 
 /** Gradiente oficial (sRGB 0..1) em coordenadas do símbolo. */
 export function gradientAt(x: number, y: number): [number, number, number] {
@@ -59,270 +94,350 @@ export function gradientAt(x: number, y: number): [number, number, number] {
   return [c[0], c[1], c[2]];
 }
 
-/** Triângulos da face frontal da logo (xy plano oficial = aFlat, z da face), para amostrar onde as partículas pousam. */
-export function logoFrontGeometry(logo: THREE.BufferGeometry): THREE.BufferGeometry {
-  const pos = logo.getAttribute('position'), nrm = logo.getAttribute('normal'), flat = logo.getAttribute('aFlat');
-  const zmax = logo.boundingBox!.max.z;
-  const idx = logo.index;
-  const triCount = idx ? idx.count / 3 : pos.count / 3;
-  const out: number[] = [];
-  const at = (t: number, k: number) => (idx ? idx.getX(t * 3 + k) : t * 3 + k);
-  for (let t = 0; t < triCount; t++) {
-    let ok = true;
-    for (let k = 0; k < 3 && ok; k++) {
-      const v = at(t, k);
-      if (nrm.getZ(v) < 0.99 || Math.abs(pos.getZ(v) - zmax) > 1e-3) ok = false;
-    }
-    if (!ok) continue;
-    for (let k = 0; k < 3; k++) {
-      const v = at(t, k);
-      out.push(flat.getX(v), flat.getY(v), zmax);
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
-  const n = new Float32Array(out.length);
-  for (let i = 0; i < n.length; i += 3) n[i + 2] = 1;
-  g.setAttribute('normal', new THREE.BufferAttribute(n, 3));
-  return g;
+/* ---------------------------------------------------------------------------- amostras do lockup */
+
+export interface LockupSamples {
+  count: number;
+  /** posição normalizada no lockup (0..1 em x e y) */
+  u: Float32Array;
+  v: Float32Array;
+  isWord: Uint8Array;
+  /** ordem de pouso (0 = primeiro): linha-centro do símbolo e depois o wordmark da esquerda para a direita */
+  rank: Float32Array;
+  /** cor (linear 0..1) do gradiente oficial; o wordmark continua o gradiente ao longo de sua largura */
+  color: Float32Array;
 }
+
+/** Máscaras (alfa) do símbolo e do wordmark nas unidades do lockup, mais um canvas combinado para o brilho. */
+export interface LockupMasks {
+  w: number;
+  h: number;
+  sym: Uint8Array;
+  word: Uint8Array;
+  canvas: HTMLCanvasElement | null;
+}
+
+export function rasterizeLockup(scale = 1): LockupMasks | null {
+  if (typeof document === 'undefined') return null;
+  const [, , lw, lh] = LOCKUP_VIEWBOX;
+  const w = Math.round(lw * scale), h = Math.round(lh * scale);
+  const draw = (paint: (ctx: CanvasRenderingContext2D) => void) => {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#fff';
+    paint(ctx);
+    return { c, data: ctx.getImageData(0, 0, w, h).data };
+  };
+  const sym = draw((ctx) => {
+    ctx.translate(SYMBOL_BOX_IN_LOCKUP.x, SYMBOL_BOX_IN_LOCKUP.y);
+    for (const p of SYMBOL_PATHS) ctx.fill(new Path2D(p.d), 'evenodd');
+  });
+  const word = draw((ctx) => ctx.fill(new Path2D(WORDMARK_PATH), 'evenodd'));
+  if (!sym || !word) return null;
+  const a = (d: Uint8ClampedArray) => { const o = new Uint8Array(w * h); for (let i = 0; i < o.length; i++) o[i] = d[i * 4 + 3]; return o; };
+  const both = document.createElement('canvas');
+  both.width = w; both.height = h;
+  const bctx = both.getContext('2d');
+  if (bctx) { bctx.drawImage(sym.c, 0, 0); bctx.drawImage(word.c, 0, 0); }
+  return { w, h, sym: a(sym.data), word: a(word.data), canvas: bctx ? both : null };
+}
+
+/** Pontos aleatórios (sem repetição) dentro das áreas cobertas por uma máscara. */
+export function sampleMask(mask: Uint8Array, w: number, count: number, rng: () => number): { x: Float32Array; y: Float32Array } {
+  const idx: number[] = [];
+  for (let i = 0; i < mask.length; i++) if (mask[i] > 127) idx.push(i);
+  for (let i = idx.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); const t = idx[i]; idx[i] = idx[j]; idx[j] = t; }
+  const x = new Float32Array(count), y = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const p = idx[i % Math.max(1, idx.length)] ?? 0;
+    x[i] = (p % w) + rng();
+    y[i] = Math.floor(p / w) + rng();
+  }
+  return { x, y };
+}
+
+const CL_RES = 260;
+
+export function sampleLockup(masks: LockupMasks, count: number, seed = 5309): LockupSamples {
+  const rng = mulberry32(seed);
+  let aSym = 0, aWord = 0;
+  for (let i = 0; i < masks.sym.length; i++) { if (masks.sym[i] > 127) aSym++; if (masks.word[i] > 127) aWord++; }
+  const nSym = Math.max(1, Math.round((count * aSym) / Math.max(1, aSym + aWord)));
+  const nWord = count - nSym;
+  const S = sampleMask(masks.sym, masks.w, nSym, rng);
+  const Wd = sampleMask(masks.word, masks.w, nWord, rng);
+  const [, , LW, LH] = LOCKUP_VIEWBOX;
+  const sc = masks.w / LW;
+
+  // linha-centro do símbolo (unidades do símbolo = unidades do lockup, deslocamento SYMBOL_BOX_IN_LOCKUP)
+  const cx = new Float32Array(CL_RES + 1), cy = new Float32Array(CL_RES + 1);
+  for (let i = 0; i <= CL_RES; i++) { const q = centerlinePointAt(i / CL_RES); cx[i] = q.x; cy[i] = q.y; }
+
+  const u = new Float32Array(count), v = new Float32Array(count), isWord = new Uint8Array(count);
+  const key = new Float32Array(count), color = new Float32Array(count * 3);
+  const lin = new THREE.Color();
+  const put = (i: number, xl: number, yl: number, word: boolean, k: number, gx: number, gy: number) => {
+    u[i] = xl / LW; v[i] = yl / LH; isWord[i] = word ? 1 : 0; key[i] = k + rng() * 0.004;
+    const [r, g, b] = gradientAt(gx, gy);
+    lin.setRGB(r, g, b, THREE.SRGBColorSpace);
+    color[i * 3] = lin.r; color[i * 3 + 1] = lin.g; color[i * 3 + 2] = lin.b;
+  };
+  for (let i = 0; i < nSym; i++) {
+    const xs = S.x[i] / sc - SYMBOL_BOX_IN_LOCKUP.x, ys = S.y[i] / sc - SYMBOL_BOX_IN_LOCKUP.y;
+    let best = Infinity, bi = 0;
+    for (let k = 0; k <= CL_RES; k++) { const d = (cx[k] - xs) ** 2 + (cy[k] - ys) ** 2; if (d < best) { best = d; bi = k; } }
+    put(i, S.x[i] / sc, S.y[i] / sc, false, bi / CL_RES, xs, ys);
+  }
+  const wb = WORDMARK_BOX;
+  for (let j = 0; j < nWord; j++) {
+    const xl = Wd.x[j] / sc, yl = Wd.y[j] / sc;
+    const f = clamp01((xl - wb.x) / wb.w);
+    // o wordmark continua o gradiente oficial ao longo da sua largura
+    put(nSym + j, xl, yl, true, 1 + f, SYMBOL_VIEWBOX[0] + 9 + f * (SYMBOL_VIEWBOX[2] - 20), 150);
+  }
+  const order = Array.from({ length: count }, (_, i) => i).sort((a, b) => key[a] - key[b]);
+  const rank = new Float32Array(count);
+  for (let r = 0; r < count; r++) rank[order[r]] = r / Math.max(1, count - 1);
+  return { count, u, v, isWord, rank, color };
+}
+
+/* ----------------------------------------------------------------------------- partículas */
+
+export const INTRO_COUNT = { high: 30000, mobile: 16000, low: 9000 } as const;
 
 const VERT = /* glsl */ `
-uniform sampler2D uPath;
-uniform float uW, uT, uPx, uFade, uAmb;
-uniform vec4 uRib[4];
-uniform vec4 uRibB[4];
-uniform float uDissolveL, uSeedL, uKL, uFrontZ;
-uniform vec3 uKeyDir, uKeyColor, uFillColor, uCoral, uMagenta;
-attribute vec4 aB;
-attribute vec4 aL;
-attribute vec4 aLC;
-varying vec3 vColor;
+attribute vec3 aCol;
+attribute vec2 aDyn;
+attribute float aSize;
+varying vec3 vC;
 varying float vA;
-varying float vLand;
-const float PI = 3.14159265;
-${DZ_NOISE_GLSL}
-float easeIO(float t) { t = clamp(t, 0.0, 1.0); float c = t < 0.5 ? 4.0 * t * t * t : 1.0 - pow(-2.0 * t + 2.0, 3.0) / 2.0; float s = -(cos(PI * t) - 1.0) / 2.0; return 0.5 * c + 0.5 * s; }
-float mixLin(float t) { return 0.5 * t + 0.5 * easeIO(t); }
-float headAt(vec4 rb, float ps, float t) {
-  if (t <= rb.x) return 0.0;
-  if (t < rb.y) return ps * mixLin((t - rb.x) / (rb.y - rb.x));
-  return ps + (1.0 - ps) * mixLin((t - rb.y) / (rb.z - rb.y));
-}
-vec3 srgbToLin(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
-void pathAt(int r, float u, out vec3 c, out vec3 n, out vec3 b, out float hw, out float hd, out float grad) {
-  float fu = clamp(u, 0.0, 1.0) * (uW - 1.0);
-  int i0 = int(floor(fu));
-  int i1 = min(i0 + 1, int(uW) - 1);
-  float fr = fu - float(i0);
-  vec4 a0 = mix(texelFetch(uPath, ivec2(i0, r * 3), 0), texelFetch(uPath, ivec2(i1, r * 3), 0), fr);
-  vec4 b0 = mix(texelFetch(uPath, ivec2(i0, r * 3 + 1), 0), texelFetch(uPath, ivec2(i1, r * 3 + 1), 0), fr);
-  vec4 c0 = mix(texelFetch(uPath, ivec2(i0, r * 3 + 2), 0), texelFetch(uPath, ivec2(i1, r * 3 + 2), 0), fr);
-  c = a0.xyz; hw = a0.w; n = normalize(b0.xyz); hd = b0.w; b = normalize(c0.xyz); grad = c0.w;
-}
 void main() {
-  int r = int(aB.w + 0.5);
-  vec4 rb = uRib[r];
-  float ps = uRibB[r].x;
-  float f = position.x, ww = position.y, tt = position.z;
-  float hd0 = headAt(rb, ps, uT);
-  float bandEff = min(rb.w, hd0);
-  float u = hd0 - bandEff * (1.0 - f) + sin(uT * 1.3 + aB.x * 40.0) * 0.003;
-  vec3 c, n, b; float hw, hd, grad;
-  pathAt(r, u, c, n, b, hw, hd, grad);
-  float ripple = 1.0 + 0.12 * sin(u * 90.0 - uT * 2.2 + aB.x * 6.0);
-  vec3 pS = c + n * (ww * hw * ripple) + b * (tt * hd);
-  vec3 Nl = normalize(n * ww + b * tt + 1e-4);
-
-  // pousar: do fluxo para a amostra da superfície do símbolo, num arco suave
-  float lp = clamp((uT - aL.w) / aB.z, 0.0, 1.0);
-  float e = easeIO(lp);
-  vec3 pL = vec3(aL.xy, 0.0);
-  vec3 pos = mix(pS, pL, e);
-  pos.z += sin(PI * e) * 0.9 * (aB.x - 0.5);
-  vLand = lp;
-
-  float bandA = smoothstep(0.0, 0.12, f) * smoothstep(rb.x, rb.x + 0.45, uT);
-  float a = mix(bandA, 1.0, lp);
-  float thr = dzThr(aB.y, vec3(aL.xy, uFrontZ), uKL, uSeedL);
-  float x = (1.0 - uDissolveL) * 1.25 - 0.12;
-  a *= 1.0 - smoothstep(0.0, 0.1, x - thr);
-  vA = a * uFade;
-
-  vec3 base = mix(mix(uCoral, uMagenta, clamp(grad + (aB.x - 0.5) * 0.18, 0.0, 1.0)), srgbToLin(aLC.rgb), lp);
-  vec3 Nv = normalize(normalMatrix * Nl);
-  float wrap = clamp(dot(Nv, normalize(uKeyDir)) * 0.6 + 0.4, 0.0, 1.0);
-  vec3 lit = base * (uAmb * uFillColor + uKeyColor * wrap * 1.05);
-  vColor = mix(lit, base, lp);
-
-  vec4 mv = modelViewMatrix * vec4(pos, 1.0);
-  mv.z += 0.03 * lp;
-  gl_Position = projectionMatrix * mv;
-  if (vA < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  float near = clamp(10.0 / max(-mv.z, 1.0), 0.8, 1.3);
-  gl_PointSize = (1.25 + 0.75 * fract(aB.x * 7.3)) * uPx * near * (1.0 + 0.45 * lp);
+  vC = aCol * aDyn.y;
+  vA = aDyn.x;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  gl_PointSize = aSize;
+  if (aDyn.x < 0.01 || aSize < 0.05) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }
 `;
-
 const FRAG = /* glsl */ `
-varying vec3 vColor;
+varying vec3 vC;
 varying float vA;
-varying float vLand;
 void main() {
-  vec2 c = gl_PointCoord - 0.5;
-  float a = (1.0 - smoothstep(0.7, 1.0, length(c) * 2.0)) * vA;
+  float d = length(gl_PointCoord - 0.5) * 2.0;
+  float a = (1.0 - smoothstep(0.7, 1.0, d)) * vA;
   if (a < 0.02) discard;
-  gl_FragColor = vec4(vColor, a);
-  #if defined( TONE_MAPPING )
-  gl_FragColor.rgb = mix(toneMapping(gl_FragColor.rgb), gl_FragColor.rgb, vLand);
-  #endif
+  gl_FragColor = vec4(vC, a);
   #include <colorspace_fragment>
 }
 `;
 
+export interface IntroEnv {
+  vw: number;
+  vh: number;
+  /** retângulo do lockup de abertura (px CSS) */
+  rect: Rect;
+  dpr: number;
+  /** unidades de mundo por px CSS em z = 0 */
+  wpp: number;
+  /** 0..1: amplitude da respiração durante a espera do carregamento */
+  breath: number;
+  /** relógio de parede para a respiração (continua mesmo com o relógio da abertura parado) */
+  wall: number;
+}
+
+const OMEGA = 1.4;
+
 /**
- * Faixas da abertura feitas só de partículas: cada partícula tem uma posição na faixa (fração, largura, espessura),
- * viaja com a cabeça da faixa ao longo da hélice, entra na linha-centro oficial e pousa numa amostra da superfície do
- * símbolo no instante em que a cabeça escreve aquele trecho. Sem malha de faixa.
+ * Todas as partículas da abertura. A posição de cada uma é função contínua e analítica do tempo `t`:
+ * σ_i(t) = S0(t − δ_i) no spline da serpente + hélice; depois se acomoda numa amostra do lockup oficial.
+ * Cores: só o gradiente oficial da marca (o wordmark tende à cor do wordmark no fim do pouso).
  */
 export class IntroMatter {
   readonly points: THREE.Points;
   readonly count: number;
-  readonly paths: RibbonPath[];
+  readonly samples: LockupSamples;
+  /** posições em px CSS (x, y) do quadro mais recente (para medições) */
+  readonly px: Float32Array;
   private geo = new THREE.BufferGeometry();
   private mat: THREE.ShaderMaterial;
-  private tex: THREE.DataTexture;
+  private pos: Float32Array;
+  private dyn: Float32Array;
+  private size: Float32Array;
+  // estáticos por partícula
+  private delta: Float32Array;
+  private tb: Float32Array;
+  private dF: Float32Array;
+  private p0x: Float32Array;
+  private p0y: Float32Array;
+  private th0: Float32Array;
+  private rad: Float32Array;
+  private bend: Float32Array;
+  private bendL: Float32Array;
+  private base: Float32Array;
+  private ph: Float32Array;
+  private path: SnakePath | null = null;
+  private pathKey = '';
+  private phase: Float32Array = new Float32Array(0);
+  private smp: PathSample = { x: 0, y: 0, tx: 1, ty: 0 };
 
-  constructor(
-    quality: 'high' | 'mobile' | 'low',
-    logoGeo: THREE.BufferGeometry,
-    logoDz: DissolveUniforms,
-    shared: { uKeyDir: { value: THREE.Vector3 }; uKeyColor: { value: THREE.Color }; uFillColor: { value: THREE.Color } },
-  ) {
-    const N = MATTER_COUNT[quality];
+  constructor(quality: 'high' | 'mobile' | 'low', masks: LockupMasks) {
+    const N = INTRO_COUNT[quality];
     this.count = N;
-    const specs = ribbonSpecs(quality);
-    this.paths = specs.map(buildRibbonPath);
-    this.tex = pathTexture(this.paths);
-
-    // amostras da face frontal do símbolo (xy plano oficial)
-    const front = logoFrontGeometry(logoGeo);
-    const land = sampleSurface(front, N, 9157, 4);
-    front.dispose();
-
-    // parâmetro c (0..1) de cada amostra ao longo da linha-centro
-    const CP = 260;
-    const cx = new Float32Array(CP + 1), cy = new Float32Array(CP + 1);
-    for (let i = 0; i <= CP; i++) {
-      const q = centerlinePointAt(i / CP);
-      cx[i] = (q.x - SYM_CX) * LOGO_K; cy[i] = -(q.y - SYM_CY) * LOGO_K;
-    }
-    const cOf = new Float32Array(N);
+    this.samples = sampleLockup(masks, N);
+    const sm = this.samples;
+    const rng = mulberry32(8123);
+    this.delta = new Float32Array(N);
+    this.tb = new Float32Array(N);
+    this.dF = new Float32Array(N);
+    this.p0x = new Float32Array(N);
+    this.p0y = new Float32Array(N);
+    this.th0 = new Float32Array(N);
+    this.rad = new Float32Array(N);
+    this.bend = new Float32Array(N);
+    this.bendL = new Float32Array(N);
+    this.base = new Float32Array(N);
+    this.ph = new Float32Array(N);
+    this.px = new Float32Array(N * 2);
+    this.pos = new Float32Array(N * 3);
+    this.dyn = new Float32Array(N * 2);
+    this.size = new Float32Array(N);
+    const gather = SNAKE_CONTROLS[1];
     for (let i = 0; i < N; i++) {
-      const x = land.pos[i * 3], y = land.pos[i * 3 + 1];
-      let best = Infinity, bi = 0;
-      for (let k = 0; k <= CP; k++) {
-        const d = (cx[k] - x) ** 2 + (cy[k] - y) ** 2;
-        if (d < best) { best = d; bi = k; }
+      this.delta[i] = FLOW.spread * sm.rank[i];
+      this.tb[i] = FLOW.birthStart + FLOW.birthSpan * Math.pow(rng(), 1.15);
+      this.dF[i] = 1.1 + rng() * 0.7;
+      // nascem esparsas, "rio acima" do ponto de reunião (à esquerda e acima), para o fluxo de entrada
+      // já apontar no sentido em que a serpente depois segue
+      let px = 0, py = 0;
+      for (let k = 0; k < 8; k++) {
+        // nuvem gaussiana truncada (sem bordas retas), centrada à esquerda e um pouco abaixo da reunião
+        const g1 = rng() + rng() + rng() - 1.5, g2 = rng() + rng() + rng() - 1.5;
+        px = gather.x - 0.11 + g1 * 0.2;
+        py = gather.y + 0.06 + g2 * 0.3;
+        if (px > 0.02 && py > 0.03 && py < 0.97) break;
       }
-      cOf[i] = bi / CP;
+      this.p0x[i] = Math.max(0.02, px);
+      this.p0y[i] = Math.min(0.97, Math.max(0.03, py));
+      // seção da hélice: 3 fios (fase em múltiplos de 2π/3) com espessura
+      this.th0[i] = Math.floor(rng() * 3) * ((Math.PI * 2) / 3) + (rng() - 0.5) * 0.42;
+      this.rad[i] = 0.78 + 0.34 * rng();
+      this.bend[i] = rng() * 2 - 1;
+      this.bendL[i] = rng() * 2 - 1;
+      this.base[i] = 1.5 + rng() * 0.7;
+      this.ph[i] = rng() * Math.PI * 2;
     }
-
-    // atribuição amostra → faixa: a faixa de cStart maior só recebe amostras à frente do seu ponto de entrada
-    const rng = mulberry32(4242);
-    const perm = Array.from({ length: N }, (_, i) => i);
-    for (let i = N - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [perm[i], perm[j]] = [perm[j], perm[i]]; }
-    const taken = new Uint8Array(N);
-    const owner = new Int16Array(N).fill(-1);
-    const order = specs.map((_, i) => i).sort((a, b) => specs[b].cStart - specs[a].cStart);
-    for (const ri of order) {
-      let need = Math.round(N * specs[ri].share);
-      if (ri === 0) need = N; // a principal fica com o resto
-      for (const s of perm) {
-        if (need <= 0) break;
-        if (taken[s]) continue;
-        if (cOf[s] + 1e-6 < specs[ri].cStart && ri !== 0) continue;
-        taken[s] = 1; owner[s] = ri; need--;
-      }
-    }
-
-    const posA = new Float32Array(N * 3), B = new Float32Array(N * 4), L = new Float32Array(N * 4), LC = new Uint8Array(N * 4);
-    for (let s = 0; s < N; s++) {
-      const ri = Math.max(0, owner[s]);
-      const sp = specs[ri];
-      const f = Math.pow(rng(), 0.9);
-      // seção da faixa: triangular em largura e espessura (centro mais denso)
-      const w = rng() + rng() - 1, th = rng() + rng() - 1;
-      posA.set([f, w, th], s * 3);
-      const x = clampUnit((cOf[s] - sp.cStart) / Math.max(1e-3, 1 - sp.cStart));
-      const lag = (1 - f) * 0.55 * (sp.main ? 1 : 0.6) + rng() * 0.22;
-      const T = writeTime(sp, x) + lag * 0.5;
-      const dur = 0.55 + rng() * 0.5;
-      B.set([rng(), land.rank[s], dur, ri], s * 4);
-      L.set([land.pos[s * 3], land.pos[s * 3 + 1], 0, Math.min(T, 6.0)], s * 4);
-      const sx = land.pos[s * 3] / LOGO_K + SYM_CX, sy = -land.pos[s * 3 + 1] / LOGO_K + SYM_CY;
-      const [r, g, b] = gradientAt(sx, sy);
-      LC.set([Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), 255], s * 4);
-    }
-    this.geo.setAttribute('position', new THREE.BufferAttribute(posA, 3));
-    this.geo.setAttribute('aB', new THREE.BufferAttribute(B, 4));
-    this.geo.setAttribute('aL', new THREE.BufferAttribute(L, 4));
-    this.geo.setAttribute('aLC', new THREE.BufferAttribute(LC, 4, true));
-
-    const rib = specs.map((s) => new THREE.Vector4(s.t0, s.tMid, s.tEnd, s.bandLen));
-    const ribB = this.paths.map((p) => new THREE.Vector4(p.ps, 0, 0, 0));
-    while (rib.length < 4) { rib.push(new THREE.Vector4()); ribB.push(new THREE.Vector4()); }
+    const col = new Float32Array(N * 3).fill(0);
+    col.set(sm.color);
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
+    this.geo.setAttribute('aCol', new THREE.BufferAttribute(col, 3));
+    this.geo.setAttribute('aDyn', new THREE.BufferAttribute(this.dyn, 2).setUsage(THREE.DynamicDrawUsage));
+    this.geo.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
     this.mat = new THREE.ShaderMaterial({
       transparent: true,
-      depthWrite: true,
-      depthTest: true,
+      depthWrite: false,
+      depthTest: false,
       blending: THREE.NormalBlending,
       vertexShader: VERT,
       fragmentShader: FRAG,
-      uniforms: {
-        uPath: { value: this.tex },
-        uW: { value: PATH_SAMPLES },
-        uT: { value: 0 },
-        uPx: { value: 1 },
-        uFade: { value: 1 },
-        uAmb: { value: 0.78 },
-        uRib: { value: rib },
-        uRibB: { value: ribB },
-        uDissolveL: logoDz.uDissolve as { value: number },
-        uSeedL: logoDz.uDzSeed as { value: number },
-        uKL: logoDz.uDzNoiseK as { value: number },
-        uFrontZ: { value: logoGeo.boundingBox!.max.z },
-        uKeyDir: shared.uKeyDir,
-        uKeyColor: shared.uKeyColor,
-        uFillColor: shared.uFillColor,
-        uCoral: { value: new THREE.Color('#F4614A') },
-        uMagenta: { value: new THREE.Color('#E91E8C') },
-      },
     });
     this.points = new THREE.Points(this.geo, this.mat);
     this.points.frustumCulled = false;
     this.points.renderOrder = 3;
   }
 
-  update(t: number, px: number) {
-    this.mat.uniforms.uT.value = t;
-    this.mat.uniforms.uPx.value = px;
-    this.points.visible = t > INTRO.bandStart - 0.05 && t < INTRO.handoff + 0.2;
+  private ensurePath(env: IntroEnv) {
+    const key = `${env.vw}x${env.vh}:${env.rect.x.toFixed(1)},${env.rect.y.toFixed(1)}`;
+    if (key === this.pathKey && this.path) return;
+    this.pathKey = key;
+    const ctrl = SNAKE_CONTROLS.map((p, i, a) =>
+      i === a.length - 1
+        ? { x: env.rect.x + env.rect.w * 0.5, y: env.rect.y + env.rect.h * 0.5 }
+        : { x: p.x * env.vw, y: p.y * env.vh });
+    this.path = new SnakePath(ctrl);
+    this.phase = buildPhaseTable(this.path.length / Math.min(env.vw, env.vh));
   }
 
-  /** Cabeça (0..1) da faixa principal, para as medições. */
-  headOf(i: number, t: number) {
-    return headParam(this.paths[i].spec, this.paths[i].ps, t);
+  update(t: number, env: IntroEnv) {
+    this.ensurePath(env);
+    const path = this.path!;
+    const { vw, vh, rect, wpp, dpr } = env;
+    const md = Math.min(vw, vh);
+    const N = this.count;
+    const sm = this.samples;
+    const smp = this.smp;
+    const dom = introDomState(t);
+    const shrink = dom.shrink;
+    const br = env.breath;
+    const wall = env.wall;
+    const cxv = vw / 2, cyv = vh / 2;
+    for (let i = 0; i < N; i++) {
+      // --- fluxo: posição na serpente
+      const sig = s0(t - this.delta[i]);
+      path.at(sig, smp);
+      const Rr = helixRadius(sig) * md * this.rad[i];
+      const th = phaseAt(this.phase, sig) + this.th0[i] - OMEGA * t;
+      const c = Math.cos(th), s = Math.sin(th);
+      const nx = -smp.ty, ny = smp.tx;
+      const fx = smp.x + nx * Rr * c;
+      const fy = smp.y + ny * Rr * c;
+      const fz = Rr * s;
+
+      // --- nascimento: voo curvo do ponto de origem até a vaga na serpente
+      const u = clamp01((t - this.tb[i]) / this.dF[i]);
+      const e = easeInOutSine(u);
+      const bx = this.p0x[i] * vw, by = this.p0y[i] * vh;
+      let dx = fx - bx, dy = fy - by;
+      const dl = Math.hypot(dx, dy) || 1;
+      const arc = 0.2 * this.bend[i] * Math.sin(Math.PI * e) * (1 - clamp01((sig - 0.05) / 0.3));
+      let x = bx + dx * e + (-dy / dl) * dl * arc;
+      let y = by + dy * e + (dx / dl) * dl * arc;
+      let z = fz * e;
+
+      // --- pouso: das vagas da serpente para a amostra do lockup
+      const q = clamp01((sig - FLOW.landFrom) / (1 - FLOW.landFrom));
+      const qe = ease(q);
+      const tx = rect.x + sm.u[i] * rect.w, ty = rect.y + sm.v[i] * rect.h;
+      dx = tx - x; dy = ty - y;
+      const al = 0.22 * this.bendL[i] * Math.sin(Math.PI * qe);
+      x += dx * qe + -dy * al;
+      y += dy * qe + dx * al;
+      z *= 1 - qe;
+
+      // --- respiração (espera do carregamento): deslocamento pequeno e lento, só em partículas que já pousaram
+      if (br > 0) {
+        const a = br * (0.5 + 0.5 * qe);
+        x += Math.sin(wall * 1.9 + this.ph[i]) * 1.1 * a;
+        y += Math.cos(wall * 1.6 + this.ph[i] * 1.3) * 1.1 * a;
+      }
+      this.px[i * 2] = x; this.px[i * 2 + 1] = y;
+
+      // --- aparência
+      const born = smoothstep(this.tb[i], this.tb[i] + 0.4, t);
+      const depth = 0.5 + 0.5 * s;
+      const shade = (0.74 + 0.26 * depth) * (1 - qe) + qe;
+      let sz = this.base[i] * ((0.82 + 0.3 * depth) * (1 - qe) + 1.5 * qe) * shrink;
+      if (br > 0) sz *= 1 + 0.1 * br * qe * Math.sin(wall * 2.2 + this.ph[i]);
+      this.pos[i * 3] = (x - cxv) * wpp;
+      this.pos[i * 3 + 1] = -(y - cyv) * wpp;
+      this.pos[i * 3 + 2] = z * wpp;
+      this.dyn[i * 2] = born;
+      this.dyn[i * 2 + 1] = shade;
+      this.size[i] = sz * dpr;
+    }
+    (this.geo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    (this.geo.getAttribute('aDyn') as THREE.BufferAttribute).needsUpdate = true;
+    (this.geo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+    this.points.visible = shrink > 0.002;
   }
 
   dispose() {
     this.geo.dispose();
     this.mat.dispose();
-    this.tex.dispose();
   }
 }
-
-const clampUnit = (v: number) => Math.min(1, Math.max(0, v));
 
 /** viewBox do símbolo, para quem precisa do centro. */
 export const SYMBOL_CENTER = [SYMBOL_VIEWBOX[0] + SYMBOL_VIEWBOX[2] / 2, SYMBOL_VIEWBOX[1] + SYMBOL_VIEWBOX[3] / 2] as const;
