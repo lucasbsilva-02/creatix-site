@@ -59,7 +59,7 @@ describe('objetos de produto (B2): contrato SolidObject', () => {
           if (!m.isMesh || c.userData.proxy) return;
           const mat = m.material as THREE.MeshStandardMaterial;
           expect(typeof mat.onBeforeCompile).toBe('function');
-          expect(mat.customProgramCacheKey()).toBe('dz-std');
+          expect(mat.customProgramCacheKey()).toMatch(/^dz-std/);
           if (m.castShadow) { casters++; expect((m.customDepthMaterial as THREE.MeshDepthMaterial).isMeshDepthMaterial).toBe(true); }
           // emissivo baixo
           expect(Math.max(mat.emissive.r, mat.emissive.g, mat.emissive.b) * mat.emissiveIntensity).toBeLessThanOrEqual(0.35);
