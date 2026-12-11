@@ -138,7 +138,7 @@ export function getTextures(size: number): SharedTextures {
   // escovado: estrias longas ao longo de u (fx baixo, fy alto)
   const hb = fbm(n, [[2, 36, 1], [3, 84, 0.7], [5, 150, 0.4]], 7);
   const brushedN = dataTex(n, heightToNormal(hb, n, n * 0.0036));
-  const gR = toRoughG(hb, 0.78, 1.0);
+  const gR = toRoughG(hb, 0.9, 1.0);
   const brushedR = dataTex(n, grayG(gR, n));
 
   // micro-relevo de polímero (grão isotrópico)
@@ -245,7 +245,7 @@ export function createMatSet(texSize: number, dz: DissolveUniforms, tex = getTex
   const m = new Map<MatKey, THREE.MeshStandardMaterial>();
   const make = (k: MatKey): THREE.MeshStandardMaterial => {
     let mat: THREE.MeshStandardMaterial;
-    const metal = (rough: number, metalness: number, normalScale = 0.8) => {
+    const metal = (rough: number, metalness: number, normalScale = 0.3) => {
       const x = new THREE.MeshStandardMaterial({ roughness: rough, metalness });
       x.normalMap = tex.brushedN; x.roughnessMap = tex.brushedR; x.normalScale.set(normalScale, normalScale);
       return x;
@@ -253,7 +253,7 @@ export function createMatSet(texSize: number, dz: DissolveUniforms, tex = getTex
     switch (k) {
       case 'alu': case 'p0': case 'p1': case 'p2': case 'p3': case 'p4': mat = metal(0.38, 0.8); break;
       case 'alu2': mat = metal(0.42, 0.74); break;
-      case 'accA': case 'accB': mat = metal(0.42, 0.6, 0.45); break;
+      case 'accA': case 'accB': mat = metal(0.42, 0.6, 0.2); break;
       case 'copper': mat = metal(0.34, 0.85, 0.3); break;
       case 'poly': {
         mat = new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.05 });

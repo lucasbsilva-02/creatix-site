@@ -126,9 +126,13 @@ if (uDissolve > 0.001 || uDzHover.w > 0.001) {
     dzEdge = 1.0 - smoothstep(0.0, 0.035, dzX - dzTh);
   }
   if (uDzHover.w > 0.001) {
-    float dzHn = dzNoiseS(dzLp * uDzNoiseK * 1.7, uDzSeed + 3.0);
-    float dzHr = uDzHoverR * uDzHover.w * (0.75 + 0.5 * dzHn);
-    if (distance(dzLp, uDzHover.xyz) < dzHr) discard;
+    // borda orgânica: dois oitavos de ruído + franja estilhaçada por células (fragmentos soltos na borda)
+    float dzHn = dzNoiseS(dzLp * uDzNoiseK * 1.7, uDzSeed + 3.0) * 0.6 + dzNoiseS(dzLp * uDzNoiseK * 4.3, uDzSeed + 5.0) * 0.4;
+    float dzHr = uDzHoverR * uDzHover.w * (0.55 + 0.9 * dzHn);
+    float dzHd = distance(dzLp, uDzHover.xyz);
+    if (dzHd < dzHr) discard;
+    float dzCell = dzHashS(floor(dzLp * uDzNoiseK * 9.0), uDzSeed + 7.0);
+    if (dzHd < dzHr * 1.35 && dzCell < 1.0 - smoothstep(dzHr, dzHr * 1.35, dzHd)) discard;
   }
 }
 `;
