@@ -131,6 +131,8 @@ async function startScene() {
       onIntroDone: endIntro,
     });
     window.clearTimeout(fallbackTimer);
+    // somente em desenvolvimento (build --mode development para as medições): acesso à Experience para alternar recursos
+    if (import.meta.env.DEV) (window as unknown as { __creatixExperience?: Experience }).__creatixExperience = experience;
     measureAnchors();
     experience.setState(stateFromScroll(window.scrollY, anchors));
     experience.setHighlight(highlight);

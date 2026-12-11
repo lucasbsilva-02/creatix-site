@@ -24,37 +24,76 @@ const steps = $$<HTMLElement>('[data-step]');
 const processSection = $<HTMLElement>('#processo');
 const groundSections = $$<HTMLElement>('section[data-ground]');
 
-function currentChapter(): string {
-  const mid = window.innerHeight * 0.5;
-  let id = 'inicio';
-  for (const s of chapterSections) if (s.getBoundingClientRect().top <= mid) id = s.dataset.chapterSection!;
-  return id;
+const desktopMQ = window.matchMedia('(min-width: 861px)');
+
+/**
+ * Geometria da página em coordenadas de documento, medida UMA vez (boot, resize, mudança de altura do corpo) e não
+ * a cada quadro: o tratador de rolagem só faz aritmética com `scrollY`, sem getBoundingClientRect/offsetHeight (nenhum
+ * layout ou recálculo de estilo forçado pela rolagem). Transformações de entrada (.reveal) não entram: usamos o
+ * deslocamento de layout, que é o que a posição de rolagem realmente muda.
+ */
+interface Span { top: number; bottom: number }
+const geo = {
+  vh: window.innerHeight,
+  topbarHalf: 0,
+  chapters: [] as number[],
+  grounds: [] as Span[],
+  process: null as Span | null,
+  stepMids: [] as number[],
+  stepTops: [] as number[],
+};
+
+function docTop(el: HTMLElement): number {
+  let y = 0;
+  for (let n: HTMLElement | null = el; n; n = n.offsetParent as HTMLElement | null) y += n.offsetTop;
+  return y;
+}
+const spanOf = (el: HTMLElement): Span => {
+  const top = docTop(el);
+  return { top, bottom: top + el.offsetHeight };
+};
+
+function measureLayout() {
+  geo.vh = window.innerHeight;
+  geo.topbarHalf = (topbar?.offsetHeight ?? 0) / 2;
+  geo.chapters = chapterSections.map(docTop);
+  geo.grounds = groundSections.map(spanOf);
+  geo.process = processSection ? spanOf(processSection) : null;
+  geo.stepTops = steps.map(docTop);
+  geo.stepMids = steps.map((s, i) => geo.stepTops[i] + s.offsetHeight / 2);
 }
 
-const desktopMQ = window.matchMedia('(min-width: 861px)');
+function currentChapter(y: number): string {
+  const mid = geo.vh * 0.5;
+  let id = 'inicio';
+  for (let i = 0; i < chapterSections.length; i++) if (geo.chapters[i] - y <= mid) id = chapterSections[i].dataset.chapterSection!;
+  return id;
+}
 
 /**
  * Etapa ativa do processo. Desktop: a seção é "sticky" e o progresso de scroll dentro dela escolhe a etapa.
  * Mobile: lista vertical, vale a etapa mais próxima do centro da tela.
  */
-function activeStep(): number {
-  if (!processSection) return -1;
-  const r = processSection.getBoundingClientRect();
-  const vh = window.innerHeight;
-  if (r.bottom < vh * 0.3 || r.top > vh * 0.7) return -1;
+function activeStep(y: number): number {
+  const p = geo.process;
+  if (!p) return -1;
+  const vh = geo.vh;
+  const top = p.top - y;
+  const bottom = p.bottom - y;
+  if (bottom < vh * 0.3 || top > vh * 0.7) return -1;
   if (desktopMQ.matches) {
-    const range = r.height - vh;
-    const p = range > 0 ? Math.min(1, Math.max(0, -r.top / range)) : 0;
-    return Math.min(steps.length - 1, Math.floor(p * steps.length));
+    const range = p.bottom - p.top - vh;
+    const prog = range > 0 ? Math.min(1, Math.max(0, -top / range)) : 0;
+    return Math.min(steps.length - 1, Math.floor(prog * steps.length));
   }
   let best = -1;
   let bestD = Infinity;
-  for (const s of steps) {
-    const b = s.getBoundingClientRect();
-    const d = Math.abs(b.top + b.height / 2 - vh * 0.55);
-    if (d < bestD && b.top < vh * 0.85) {
+  for (let i = 0; i < steps.length; i++) {
+    const mid = geo.stepMids[i] - y;
+    const d = Math.abs(mid - vh * 0.55);
+    if (d < bestD && geo.stepTops[i] - y < vh * 0.85) {
       bestD = d;
-      best = Number(s.dataset.step);
+      best = Number(steps[i].dataset.step);
     }
   }
   return best;
@@ -64,40 +103,47 @@ function activeStep(): number {
  * O cabeçalho assume o "chão" (data-ground) da seção que está sob ele: base, s2, deep, band ou contrast.
  * No vão entre duas seções vale a mais próxima, o mesmo ponto onde o CSS troca a cor de fundo (meio do vão).
  */
-function updateGround() {
+function updateGround(y: number) {
   if (!topbar || !groundSections.length) return;
   if (root.classList.contains('menu-open')) {
-    topbar.dataset.ground = 'base';
+    if (topbar.dataset.ground !== 'base') topbar.dataset.ground = 'base';
     return;
   }
-  const probe = topbar.offsetHeight / 2;
+  const probe = geo.topbarHalf;
   let ground = groundSections[0].dataset.ground!;
   let prevBottom = -Infinity;
-  for (const s of groundSections) {
-    const r = s.getBoundingClientRect();
-    const boundary = Number.isFinite(prevBottom) ? (prevBottom + r.top) / 2 : r.top;
-    if (boundary <= probe) ground = s.dataset.ground!;
-    prevBottom = r.bottom;
+  for (let i = 0; i < groundSections.length; i++) {
+    const g = geo.grounds[i];
+    const top = g.top - y;
+    const boundary = Number.isFinite(prevBottom) ? (prevBottom + top) / 2 : top;
+    if (boundary <= probe) ground = groundSections[i].dataset.ground!;
+    prevBottom = g.bottom - y;
   }
   if (topbar.dataset.ground !== ground) topbar.dataset.ground = ground;
 }
 
 let lastChapter = '';
 let lastStep = -2;
-let ticking = false;
+let lastScrolled: boolean | null = null;
+let frameQueued = false;
 
+/** Um único rAF por quadro (rolagem, resize e mudança de altura passam por aqui). Só lê `scrollY`; escreve só se mudou. */
 function onScroll() {
-  if (ticking) return;
-  ticking = true;
+  if (frameQueued) return;
+  frameQueued = true;
   requestAnimationFrame(() => {
-    ticking = false;
+    frameQueued = false;
     const y = window.scrollY;
-    topbar?.classList.toggle('is-scrolled', y > window.innerHeight * 0.8);
-    updateGround();
+    const scrolled = y > geo.vh * 0.8;
+    if (scrolled !== lastScrolled) {
+      lastScrolled = scrolled;
+      topbar?.classList.toggle('is-scrolled', scrolled);
+    }
+    updateGround(y);
 
     scene.update(y);
 
-    const ch = currentChapter();
+    const ch = currentChapter(y);
     if (ch !== lastChapter) {
       lastChapter = ch;
       for (const a of topLinks) {
@@ -107,7 +153,7 @@ function onScroll() {
         else a.removeAttribute('aria-current');
       }
     }
-    const st = activeStep();
+    const st = activeStep(y);
     if (st !== lastStep) {
       lastStep = st;
       for (const s of steps) {
@@ -117,6 +163,19 @@ function onScroll() {
       }
       scene.setHighlight(st);
     }
+  });
+}
+
+/** Mede a geometria (resize, ResizeObserver, fontes) uma vez por quadro, antes de processar a rolagem. */
+let measureQueued = false;
+function requestMeasure() {
+  if (measureQueued) return;
+  measureQueued = true;
+  requestAnimationFrame(() => {
+    measureQueued = false;
+    measureLayout();
+    scene.measure();
+    onScroll();
   });
 }
 
@@ -151,7 +210,7 @@ function setupMenu() {
     nav.toggleAttribute('inert', mobileMQ.matches && !open);
     if (open) nav.querySelector<HTMLElement>('a')?.focus({ preventScroll: true });
     else if (restoreFocus) btn.focus({ preventScroll: true });
-    updateGround();
+    updateGround(window.scrollY);
   };
   const isOpen = () => btn.getAttribute('aria-expanded') === 'true';
 
@@ -383,6 +442,7 @@ function setupSkipLink() {
 
 const scene = createScene();
 
+measureLayout();
 setupReveals();
 setupMenu();
 setupSkipLink();
@@ -394,12 +454,6 @@ if (year) year.textContent = String(new Date().getFullYear());
 scene.measure();
 onScroll();
 window.addEventListener('scroll', onScroll, { passive: true });
-window.addEventListener('resize', () => {
-  scene.measure();
-  onScroll();
-});
-new ResizeObserver(() => {
-  scene.measure();
-  onScroll();
-}).observe(document.body);
-
+window.addEventListener('resize', requestMeasure, { passive: true });
+new ResizeObserver(requestMeasure).observe(document.body);
+document.fonts?.ready.then(requestMeasure);

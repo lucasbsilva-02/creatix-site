@@ -25,3 +25,58 @@ describe('LightRig (luz coral/magenta)', () => {
     });
   }
 });
+
+describe('LightRig: política do mapa de sombra (PERF-v7)', () => {
+  const probeOf = (rig: LightRig) => rig.group.getObjectByName('env-probe') as THREE.Mesh;
+  const frame = (rig: LightRig, c: THREE.Vector3, r = 1) => {
+    rig.aim(c, r, 0, 0.35);
+    // o desenho principal: o mapa é refeito se needsUpdate; a matriz "fresca" é simulada pelo teste
+    const redrawn = rig.key.shadow.needsUpdate;
+    if (redrawn) { rig.key.shadow.matrix.makeTranslation(-c.x, -c.y, -c.z); rig.key.shadow.needsUpdate = false; }
+    probeOf(rig).onBeforeRender({} as never, { environmentIntensity: 0 } as never, {} as never, {} as never, {} as never, {} as never);
+    return redrawn;
+  };
+
+  it('autoUpdate desligado e redesenho em quadros alternados em repouso', () => {
+    const rig = new LightRig({ shadowSize: 1024 });
+    expect(rig.key.shadow.autoUpdate).toBe(false);
+    const c = new THREE.Vector3(1, 2, 0);
+    const seq = Array.from({ length: 8 }, () => frame(rig, c));
+    expect(seq.filter(Boolean).length).toBe(4);
+    expect(seq[0]).toBe(true);
+  });
+
+  it('translação do foco: mapa reaproveitado e matriz deslocada (mesma sombra relativa ao objeto)', () => {
+    const rig = new LightRig({ shadowSize: 1024 });
+    const base = new THREE.Vector3(0.001, 0.0005, 0);
+    expect(frame(rig, base)).toBe(true);
+    const c1 = new THREE.Vector3(0.002, 0.001, 0);
+    expect(frame(rig, c1)).toBe(false);
+    // ponto do objeto em c1 deve cair, no espaço do mapa, onde o ponto equivalente caía no quadro do redesenho
+    const p1 = new THREE.Vector3(0.5, 0.2, 0.1).add(c1);
+    const p0 = new THREE.Vector3(0.5, 0.2, 0.1).add(base);
+    const m0 = new THREE.Matrix4().makeTranslation(-base.x, -base.y, -base.z); // matriz fresca simulada do quadro anterior
+    expect(p1.applyMatrix4(rig.key.shadow.matrix).distanceTo(p0.applyMatrix4(m0))).toBeLessThan(1e-9);
+  });
+
+  it('mudança de forma, salto de foco e markShadowDirty forçam o redesenho', () => {
+    const rig = new LightRig({ shadowSize: 1024 });
+    const c = new THREE.Vector3();
+    frame(rig, c); frame(rig, c); frame(rig, c); // 3º quadro: ímpar, sem redesenho
+    expect(frame(rig, c, 1.2)).toBe(true); // escala mudou
+    frame(rig, c, 1.2);
+    expect(frame(rig, new THREE.Vector3(5, 0, 0), 1.2)).toBe(true); // salto > 0,5 r
+    rig.markShadowDirty();
+    expect(frame(rig, new THREE.Vector3(5, 0, 0), 1.2)).toBe(true);
+  });
+
+  it('shadowEvery = 1 redesenha todo quadro; sem sombra nada é agendado', () => {
+    const rig = new LightRig({ shadowSize: 1024 });
+    rig.shadowEvery = 1;
+    const c = new THREE.Vector3();
+    expect([frame(rig, c), frame(rig, c), frame(rig, c)]).toEqual([true, true, true]);
+    const off = new LightRig({ shadowSize: 0 });
+    off.aim(c, 1, 0, 0.5);
+    expect(off.shadowUpdates).toBe(0);
+  });
+});
