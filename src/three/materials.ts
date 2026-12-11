@@ -16,6 +16,7 @@ export type MatKey =
   | 'poly' // polímero fosco texturizado, objeto 2 escurecido
   | 'accA' // anodizado, acento A
   | 'accB' // anodizado, acento B
+  | 'anod' // anodizado fino (elos): acento A, jateado, com um fio de verniz
   | 'p0' | 'p1' | 'p2' | 'p3' | 'p4' // degraus do processo (alumínio com cor própria por estação)
   | 'copper' // cobre-rosado
   | 'pcb' // máscara de solda vinho com verniz
@@ -30,12 +31,12 @@ export type MatKey =
 
 export const MAT_ROLE: Record<MatKey, 0 | 1 | 2 | 3> = {
   alu: 0, ceramic: 0, grille: 0, alu2: 1, poly: 1, pcb: 1, flex: 1, screen: 1, screenB: 1, ui: 1, shadow: 1,
-  accA: 2, copper: 2, ledA: 2, accB: 3, ledB: 3, p0: 0, p1: 0, p2: 0, p3: 0, p4: 0,
+  accA: 2, anod: 2, copper: 2, ledA: 2, accB: 3, ledB: 3, p0: 0, p1: 0, p2: 0, p3: 0, p4: 0,
 };
 
 /** Metros de mundo (unidades do objeto) por repetição da textura, por material. */
 export const UV_SCALE: Partial<Record<MatKey, number>> = {
-  alu: 1 / 0.85, p0: 1 / 0.85, p1: 1 / 0.85, p2: 1 / 0.85, p3: 1 / 0.85, p4: 1 / 0.85, alu2: 1 / 0.85, accA: 1 / 0.85, accB: 1 / 0.85, copper: 1 / 0.7,
+  alu: 1 / 0.85, p0: 1 / 0.85, p1: 1 / 0.85, p2: 1 / 0.85, p3: 1 / 0.85, p4: 1 / 0.85, alu2: 1 / 0.85, accA: 1 / 0.85, accB: 1 / 0.85, anod: 1 / 0.85, copper: 1 / 0.7,
   poly: 1 / 0.4, ceramic: 1 / 0.9, flex: 1 / 0.5, pcb: 1 / 3.2,
 };
 
@@ -254,6 +255,12 @@ export function createMatSet(texSize: number, dz: DissolveUniforms, tex = getTex
       case 'alu': case 'p0': case 'p1': case 'p2': case 'p3': case 'p4': mat = metal(0.38, 0.8); break;
       case 'alu2': mat = metal(0.42, 0.74); break;
       case 'accA': case 'accB': mat = metal(0.42, 0.6, 0.2); break;
+      case 'anod': {
+        // anodizado jateado: metal colorido, rugosidade média e um fio de verniz que desenha a aresta
+        const p = new THREE.MeshPhysicalMaterial({ roughness: 0.46, metalness: 0.55, clearcoat: 0.18, clearcoatRoughness: 0.4 });
+        p.normalMap = tex.brushedN; p.roughnessMap = tex.brushedR; p.normalScale.set(0.14, 0.14);
+        mat = p; break;
+      }
       case 'copper': mat = metal(0.34, 0.85, 0.3); break;
       case 'poly': {
         mat = new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.05 });
@@ -266,8 +273,8 @@ export function createMatSet(texSize: number, dz: DissolveUniforms, tex = getTex
         break;
       }
       case 'ceramic': {
-        const p = new THREE.MeshPhysicalMaterial({ roughness: 0.5, metalness: 0.02, clearcoat: 0.7, clearcoatRoughness: 0.35, sheen: 0.7, sheenRoughness: 0.55 });
-        p.normalMap = tex.grainN; p.normalScale.set(0.25, 0.25);
+        const p = new THREE.MeshPhysicalMaterial({ roughness: 0.62, metalness: 0, clearcoat: 0.22, clearcoatRoughness: 0.5, sheen: 0.35, sheenRoughness: 0.7 });
+        p.normalMap = tex.grainN; p.normalScale.set(0.3, 0.3);
         mat = p; break;
       }
       case 'pcb': {
@@ -307,20 +314,21 @@ export function createMatSet(texSize: number, dz: DissolveUniforms, tex = getTex
 
   const setColors = (c: SceneColors) => {
     const set = (k: MatKey, col: THREE.Color) => { const x = m.get(k); if (x) x.color.copy(col); };
-    set('alu', tmp.copy(c.object).lerp(c.key, 0.4));
-    for (const k of ['p0', 'p1', 'p2', 'p3', 'p4'] as const) set(k, tmp.copy(c.object).lerp(c.key, 0.4));
+    set('alu', tmp.copy(c.object).lerp(c.key, 0.12).multiplyScalar(0.78));
+    for (const k of ['p0', 'p1', 'p2', 'p3', 'p4'] as const) set(k, tmp.copy(c.object).lerp(c.key, 0.12).multiplyScalar(0.78));
     set('alu2', tmp.copy(c.object2).lerp(c.key, 0.18));
     set('poly', tmp.copy(c.object2).multiplyScalar(0.42));
     set('accA', c.accentA);
+    set('anod', tmp.copy(c.accentA).lerp(c.object, 0.06).multiplyScalar(0.85));
     set('accB', c.accentB);
     // cobre-rosado: entre o acento A e a cor do objeto
     set('copper', tmp.copy(c.accentA).lerp(c.object, 0.5));
     set('flex', tmp.copy(c.object2).lerp(c.accentA, 0.22).multiplyScalar(0.8));
-    set('ceramic', tmp.copy(c.object).lerp(c.key, 0.12));
+    set('ceramic', tmp.copy(c.object).lerp(c.key, 0.1).multiplyScalar(0.94));
     const cer = m.get('ceramic') as THREE.MeshPhysicalMaterial | undefined;
     if (cer) cer.sheenColor.copy(c.object).lerp(c.accentA, 0.25);
     set('pcb', tmp.copy(c.object2).lerp(c.accentB, 0.18).multiplyScalar(0.5));
-    set('grille', tmp.copy(c.object).lerp(c.key, 0.4));
+    set('grille', tmp.copy(c.object).lerp(c.key, 0.12).multiplyScalar(0.78));
     for (const [k, acc] of [['ledA', c.accentA], ['ledB', c.accentB]] as const) {
       const x = m.get(k);
       if (x) { x.color.copy(acc).multiplyScalar(0.55); x.emissive.copy(acc); }

@@ -20,6 +20,11 @@ export const QUALITY: Record<'high' | 'mobile' | 'low', Quality> = {
   low: { seg: 16, round: 2, tube: 6, tex: 128, tier: 'low' },
 };
 
+/** Folga do encaixe 'hull' (caixa da silhueta × este fator). v5: 1,07 → 0,96 deixa os objetos ~11% maiores no palco. */
+export const HULL_INFLATE = 0.96;
+/** Objetos cuja silhueta é assimétrica na caixa (ou cuja caixa ficou apertada no palco) mantêm mais folga. */
+const HULL_INFLATE_BY_ID: Partial<Record<Exclude<ObjectId, 'logo'>, number>> = { software: 1.0, ia: 1.03, modelos: 1.0, sites: 0.98 };
+
 export function mulberry32(seed: number) {
   let a = seed >>> 0;
   return () => {
@@ -65,6 +70,12 @@ export interface SolidObject {
   setColors(c: SceneColors): void;
   update(dt: number, time: number, reduced: boolean): void;
   setHighlight?(n: number): void;
+  /**
+   * Progresso 0..1 de uma animação interna, ligado ao scroll por quem controla o objeto. Só `modelos` implementa:
+   * 0 = elo B pendurado na ponta do elo A, girado 90°; 1 = repouso entrelaçado (padrão). Suavizado em update();
+   * `snap` = true aplica sem suavização (reduced motion, capturas).
+   */
+  setProgress?(p: number, snap?: boolean): void;
   sample(count: number, seed: number): Float32Array;
   dispose(): void;
 }
@@ -203,7 +214,7 @@ export function buildSolid(id: Exclude<ObjectId, 'logo'>, q: Quality, castShadow
   const v = new THREE.Vector3();
   for (let i = 0; i < sp.count; i++) bb.expandByPoint(v.fromBufferAttribute(sp, i).applyMatrix4(rot));
   const bc = bb.getCenter(new THREE.Vector3());
-  const hs = bb.getSize(new THREE.Vector3()).multiplyScalar(0.5 * 1.07);
+  const hs = bb.getSize(new THREE.Vector3()).multiplyScalar(0.5 * (HULL_INFLATE_BY_ID[id] ?? HULL_INFLATE));
   const hull = new Float32Array(24);
   let hk = 0;
   for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
@@ -269,6 +280,7 @@ export function buildSolid(id: Exclude<ObjectId, 'logo'>, q: Quality, castShadow
       }
     },
     setHighlight: built.highlight,
+    setProgress: built.progress,
     sample(count, seed) {
       return surfaceSamples(surface, count, seed);
     },

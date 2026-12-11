@@ -55,6 +55,8 @@ export interface Built {
   /** sub-montagens que continuam separadas nos tiers mobile/low (as demais viram uma só, sem parallax) */
   keepParts?: string[];
   highlight?: (n: number) => void;
+  /** progresso 0..1 de uma animação interna do objeto (ex.: aproximação do elo B); `snap` pula a suavização */
+  progress?: (p: number, snap?: boolean) => void;
   tick?: (dt: number, inner: Map<string, THREE.Group>, mats: MatSet) => void;
   onColors?: (c: SceneColors, mats: MatSet) => void;
   dispose?: () => void;
