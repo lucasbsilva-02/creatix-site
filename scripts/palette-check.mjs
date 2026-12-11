@@ -5,11 +5,11 @@
  *   node scripts/palette-check.mjs           imprime o relatório (stdout)
  *   node scripts/palette-check.mjs --write   regrava:
  *        - o bloco `@palette:01` de src/styles/main.css (tema de produção)
- *        - src/theme/themes.css (temas 02-06, só carregado pelo explorador)
+ *        - src/theme/themes.css (temas 02-10, só carregado pelo explorador)
  *        - src/theme/themes.ts (metadados do explorador)
  *        - docs/palette-report.md
  *
- * As cores 60/30/10 vêm do docs/PLAN-v3.md §5. Todo o resto é derivado aqui, uma vez, em OKLCH
+ * As cores 60/30/10 vêm do docs/PLAN-v3.md §5 (01-06) e do docs/PLAN-v4.md §5 (07-10). Todo o resto é derivado aqui, uma vez, em OKLCH
  * (matizes coral ~20° e magenta ~355°), e gravado como hex literal. Nada de azul, cinza ou verde.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -114,9 +114,20 @@ export const PALETTES = [
   { id: '04', name: 'Magenta Creative', base: '#F6DCE9', second: '#A51B60', a: GA, b: GA, scheme: 'light' },
   { id: '05', name: 'Berry Contrast', base: '#42152F', second: '#E9A9BF', a: GA, b: GB, scheme: 'dark' },
   { id: '06', name: 'Soft Gradient', base: '#F8E4EA', second: '#EBA0A0', a: GB, b: GB, scheme: 'light' },
+  // v4 (PLAN-v4 §5): nas escuras 07-10 a 30% é superfície (faixas e cards), não texto; texto e texto 2 vêm do plano
+  { id: '07', name: 'Midnight Berry', base: '#2B1223', second: '#5B2443', a: GA, b: GB, scheme: 'dark', text: '#F7DCE5', text2: '#E9A9BF' },
+  { id: '08', name: 'Dark Coral', base: '#32171B', second: '#71333A', a: GA, b: GB, scheme: 'dark', text: '#FCE1D9', text2: '#EBA0A0' },
+  { id: '09', name: 'Plum Nocturne', base: '#24111F', second: '#69234D', a: GA, b: GB, scheme: 'dark', text: '#F6DCE9', text2: '#E9A9BF' },
+  { id: '10', name: 'Ruby Shadow', base: '#35151D', second: '#843A4D', a: GA, b: GB, scheme: 'dark', text: '#FBE8EC', text2: '#EBA0A0' },
 ];
 
 const WORDMARK = { dark: '#F3F4F6', light: '#1F2937' }; // cores do manual
+
+/** Clareia (dL > 0) ou escurece a cor mantendo o matiz; o croma acompanha `cs`. */
+function shift(hex, dL, cs = 1) {
+  const o = hexToOklch(hex);
+  return oklch(Math.min(0.99, Math.max(0.08, o.L + dL)), o.C * cs, o.h);
+}
 
 function derive(p) {
   const dark = p.scheme === 'dark';
@@ -130,27 +141,49 @@ function derive(p) {
   t.base = p.base;
   t.second = p.second;
 
+  /* ---- superfícies (v4): sólidas e cromáticas, sem gradiente ---- */
   if (dark) {
-    t.text = oklch(Math.max(0.9, s.L), Math.min(0.045, s.C), hS);
-    t.heading = p.second;
-    t.muted = fitL(0.05, hS, [t.base], 5.4, 'lighter', 0.6);
     t.surface = oklch(bs.L + 0.05, bs.C * 0.95, hB);
+    t.surface2 = oklch(bs.L + 0.04, bs.C * 1.1, hB); // seções alternadas (serviços 4 e 6)
+    t.surfaceDeep = oklch(Math.max(0.1, bs.L - 0.045), bs.C * 0.95, hB); // processo
+  } else {
+    const weak = contrast(p.second, p.base) < 2;
+    t.surface = mix(p.base, p.second, weak ? 0.22 : 0.1);
+    t.surface2 = mix(p.base, p.second, weak ? 0.2 : 0.08);
+    t.surfaceDeep = mix(p.base, p.second, weak ? 0.4 : 0.17);
+  }
+  // cards: um degrau acima do chão onde estão (claro: mais claro; escuro: mais claro também)
+  const card = (g) => shift(g, dark ? 0.04 : 0.03, dark ? 1 : 0.8);
+  t.card = card(p.base);
+  t.card2 = card(t.surface2);
+  t.cardDeep = card(t.surfaceDeep);
+  const grounds = [t.base, t.surface, t.surface2, t.surfaceDeep, t.card, t.card2, t.cardDeep];
+
+  if (dark) {
+    t.text = p.text ?? oklch(Math.max(0.9, s.L), Math.min(0.045, s.C), hS);
+    t.heading = p.text ?? p.second;
+    const want = p.text2 ?? oklch(0.6, 0.05, hS);
+    const wl = hexToOklch(want);
+    t.muted = fitL(wl.C, wl.h, grounds, 5, 'lighter', p.text2 ? wl.L : 0.6);
+    if (p.text2 && t.muted !== want.toUpperCase()) notes.push(`texto 2 ajustado em L (${wl.L.toFixed(2)} → ${hexToOklch(t.muted).L.toFixed(2)}) para AA nas superfícies`);
   } else {
     t.text = fitL(0.07, hS, [t.base], 11, 'darker', 0.3);
     const secondOk = contrast(p.second, t.base) >= 4.5;
     t.heading = secondOk ? p.second : fitL(0.12, hS, [t.base], 8, 'darker', 0.4);
     if (!secondOk) notes.push('30% fraca demais para texto/títulos: títulos usam tom profundo derivado; a 30% vai para faixa e superfícies');
-    t.muted = fitL(0.055, hS, [t.base], 5.6, 'darker', 0.5);
-    t.surface = mix(t.base, p.second, p.scheme === 'light' && contrast(p.second, t.base) < 2 ? 0.22 : 0.1);
+    t.muted = fitL(0.055, hS, grounds, 5.2, 'darker', 0.5);
   }
   t.line = mix(t.base, t.text, 0.2);
 
-  // faixa invertida (FAQ) = cor 30%
+  // faixa (seções 2 e 10) = cor 30%
   let bandBg = p.second;
   let bandText;
   const pale = oklch(0.95, 0.02, hS);
   const deep = oklch(0.2, 0.05, hS);
-  if (contrast(deep, bandBg) >= 7) {
+  const ptxt = p.text && contrast(p.text, bandBg) >= 7 ? p.text : null;
+  if (ptxt) {
+    bandText = ptxt;
+  } else if (contrast(deep, bandBg) >= 7) {
     bandText = deep;
   } else if (contrast(pale, bandBg) >= 7) {
     bandText = pale;
@@ -161,21 +194,52 @@ function derive(p) {
     while (L > 0.2 && contrast(pale, oklch(L, o.C, o.h)) < 7) L -= 0.005;
     bandBg = oklch(L, o.C, o.h);
     bandText = pale;
-    notes.push(`faixa do FAQ usa a 30% aprofundada (L ${o.L.toFixed(2)} → ${L.toFixed(2)}) para garantir contraste do texto`);
+    notes.push(`faixa usa a 30% aprofundada (L ${o.L.toFixed(2)} → ${L.toFixed(2)}) para garantir contraste do texto`);
   }
   const bandIsDark = lum(bandBg) < 0.3;
   t.bandBg = bandBg;
   t.bandText = bandText;
   t.bandMuted = fitL(0.05, hS, [bandBg], 5.4, bandIsDark ? 'lighter' : 'darker', bandIsDark ? 0.7 : 0.45);
+  if (p.text2 && bandIsDark && contrast(p.text2, bandBg) >= 5.4) t.bandMuted = p.text2;
+
+  // superfície de contraste (contato e card da parceria)
+  let cBg;
+  if (dark && !bandIsDark) {
+    // 30% clara (01, 05): a superfície de contraste é um vinho de meio-tom
+    cBg = oklch(0.36, 0.115, hB);
+  } else if (dark) {
+    // 30% já é a superfície escura (07-10): versão mais viva, puxada para o acento
+    cBg = mix(bandBg, p.b, 0.2);
+  } else {
+    cBg = shift(bandBg, -0.07, 1.05); // claras: a 30% aprofundada
+  }
+  const cPale = oklch(0.96, 0.02, hS);
+  const cDeep = oklch(0.2, 0.05, hS);
+  const cLight = lum(cBg) < 0.3;
+  {
+    // garante AA folgado do texto da superfície de contraste
+    const o = hexToOklch(cBg);
+    let L = o.L;
+    const txt = cLight ? cPale : cDeep;
+    for (let i = 0; i < 200 && contrast(txt, oklch(L, o.C, o.h)) < 8; i++) L += cLight ? -0.004 : 0.004;
+    cBg = oklch(L, o.C, o.h);
+  }
+  t.contrastBg = cBg;
+  t.contrastText = cLight ? cPale : cDeep;
+  t.contrastMuted = fitL(0.05, hS, [cBg], 5.4, cLight ? 'lighter' : 'darker', cLight ? 0.8 : 0.4);
+  t.contrastWordmark = contrast(WORDMARK.dark, cBg) >= contrast(WORDMARK.light, cBg) ? WORDMARK.dark : WORDMARK.light;
 
   t.a = p.a;
   t.b = p.b;
   const gradient = p.a !== p.b;
 
-  // acento usado como texto
+  // acento usado como texto (em todos os chãos da paleta)
   const ac = hexToOklch(dark ? p.a : p.b);
-  t.accentText = fitL(ac.C, ac.h, [t.base, t.surface], 4.6, dark ? 'lighter' : 'darker', ac.L);
+  t.accentText = fitL(ac.C, ac.h, grounds, 4.6, dark ? 'lighter' : 'darker', ac.L);
   if (t.accentText !== (dark ? p.a : p.b).toUpperCase()) notes.push(`acento como texto ajustado em L (${ac.L.toFixed(2)} → ${hexToOklch(t.accentText).L.toFixed(2)})`);
+  const acB = hexToOklch(p.a === p.b ? p.a : (cLight ? p.a : p.b));
+  t.bandAccent = fitL(acB.C, acB.h, [bandBg], 4.6, bandIsDark ? 'lighter' : 'darker', acB.L);
+  t.contrastAccent = fitL(acB.C, acB.h, [cBg], 4.6, cLight ? 'lighter' : 'darker', acB.L);
 
   // botão primário
   const bgs = gradient ? [p.a, p.b] : [p.a];
@@ -207,23 +271,22 @@ function derive(p) {
   t.focus = t.accentText;
   t.wordmark = WORDMARK[p.scheme];
 
-  /* ---- cena (nunca azul: matizes entre ~340° e ~40°) ---- */
-  const hw = (h) => (h > 100 ? h : h); // matizes já são quentes
+  /* ---- cena (nunca azul nem cinza: matizes ~340-40° com croma mínimo) ---- */
   if (dark) {
-    t.sceneObject = oklch(0.6, Math.min(0.12, Math.max(0.08, s.C * 0.8)), hS);
-    t.sceneObject2 = oklch(0.44, Math.min(0.1, Math.max(0.07, s.C * 0.7)), hS);
+    t.sceneObject = oklch(0.6, Math.min(0.12, Math.max(0.09, s.C * 0.8)), hS);
+    t.sceneObject2 = oklch(0.44, Math.min(0.1, Math.max(0.075, s.C * 0.7)), hS);
     t.sceneKey = oklch(0.96, 0.03, 40);
-    t.sceneRim = oklch(0.88, Math.min(0.07, s.C), hS);
+    t.sceneRim = oklch(0.88, Math.min(0.07, Math.max(0.045, s.C)), hS);
     t.sceneFill = oklch(0.5, 0.08, 15);
     t.sceneDust = oklch(0.82, 0.05, hS);
   } else {
     const o = hexToOklch(p.second);
-    t.sceneObject = oklch(0.6, Math.min(0.14, Math.max(0.08, o.C)), hw(o.h));
-    t.sceneObject2 = oklch(0.44, Math.min(0.12, Math.max(0.07, o.C)), hw(o.h));
+    t.sceneObject = oklch(0.6, Math.min(0.14, Math.max(0.08, o.C)), o.h);
+    t.sceneObject2 = oklch(0.44, Math.min(0.12, Math.max(0.07, o.C)), o.h);
     t.sceneKey = oklch(0.99, 0.01, 30);
-    t.sceneRim = oklch(Math.min(0.72, o.L + 0.05), Math.min(0.12, o.C), hw(o.h));
+    t.sceneRim = oklch(Math.min(0.72, o.L + 0.05), Math.min(0.12, o.C), o.h);
     t.sceneFill = oklch(0.78, 0.07, 20);
-    t.sceneDust = oklch(Math.max(0.35, bs.L - 0.28), 0.09, hw(hS));
+    t.sceneDust = oklch(Math.max(0.35, bs.L - 0.28), 0.09, hS);
   }
   t.sceneAccentA = p.a;
   t.sceneAccentB = p.b;
@@ -244,9 +307,20 @@ function cssBlock(p, t, selector, indent = '') {
     L('c-muted', t.muted),
     L('c-line', t.line),
     L('c-surface', t.surface),
+    L('c-surface-2', t.surface2),
+    L('c-surface-deep', t.surfaceDeep),
+    L('c-card', t.card),
+    L('c-card-2', t.card2),
+    L('c-card-deep', t.cardDeep),
     L('c-band-bg', t.bandBg),
     L('c-band-text', t.bandText),
     L('c-band-muted', t.bandMuted),
+    L('c-band-accent', t.bandAccent),
+    L('c-contrast-bg', t.contrastBg),
+    L('c-contrast-text', t.contrastText),
+    L('c-contrast-muted', t.contrastMuted),
+    L('c-contrast-accent', t.contrastAccent),
+    L('c-contrast-wordmark', t.contrastWordmark),
     L('c-accent-a', t.a),
     L('c-accent-b', t.b),
     L('c-accent-text', t.accentText),
@@ -279,6 +353,27 @@ function pairs(p, t) {
   add('muted / base', t.muted, t.base, 4.5);
   add('muted / surface', t.muted, t.surface, 4.5);
   add('texto / surface', t.text, t.surface, 4.5);
+  add('texto / surface-2', t.text, t.surface2, 4.5);
+  add('muted / surface-2', t.muted, t.surface2, 4.5);
+  add('título / surface-deep', t.heading, t.surfaceDeep, 3, 'título grande');
+  add('texto / surface-deep', t.text, t.surfaceDeep, 4.5);
+  add('muted / surface-deep', t.muted, t.surfaceDeep, 4.5);
+  add('texto / card', t.text, t.card, 4.5);
+  add('muted / card', t.muted, t.card, 4.5);
+  add('texto / card-2', t.text, t.card2, 4.5);
+  add('muted / card-2', t.muted, t.card2, 4.5);
+  add('texto / card-deep', t.text, t.cardDeep, 4.5);
+  add('muted / card-deep', t.muted, t.cardDeep, 4.5);
+  add('acento-texto / surface-2', t.accentText, t.surface2, 4.5);
+  add('acento-texto / surface-deep', t.accentText, t.surfaceDeep, 4.5);
+  add('acento-texto / card', t.accentText, t.card, 4.5);
+  add('acento-texto / card-deep', t.accentText, t.cardDeep, 4.5);
+  add('faixa: acento / fundo', t.bandAccent, t.bandBg, 4.5);
+  add('contraste: texto / fundo', t.contrastText, t.contrastBg, 4.5);
+  add('contraste: muted / fundo', t.contrastMuted, t.contrastBg, 4.5);
+  add('contraste: acento / fundo', t.contrastAccent, t.contrastBg, 4.5);
+  add('contraste: wordmark / fundo', t.contrastWordmark, t.contrastBg, 4.5);
+  add('botão (ponta 1) / contraste (borda do card)', t.a, t.contrastBg, 0, 'decorativo: filete do card da parceria');
   add('faixa: texto / fundo', t.bandText, t.bandBg, 4.5);
   add('faixa: muted / fundo', t.bandMuted, t.bandBg, 4.5);
   add('botão: texto / fundo (ponta 1)', t.btnText, t.btnBgs[0], 4.5);
@@ -297,7 +392,7 @@ const pass = (r) => r.ratio >= r.min;
 
 function report(all) {
   const lines = [];
-  lines.push('# Relatório de contraste das paletas (v3)');
+  lines.push('# Relatório de contraste das paletas (v3 + v4)');
   lines.push('');
   lines.push('Gerado por `node scripts/palette-check.mjs --write`. WCAG 2.x, razão de luminância relativa.');
   lines.push('Metas: texto e botões ≥ 4,5:1; títulos grandes (≥ 24px) ≥ 3:1; componentes/gráficos ≥ 3:1.');
@@ -334,7 +429,7 @@ function themesTs() {
   return `/**
  * Temas do explorador interno (GERADO por scripts/palette-check.mjs; não editar à mão).
  * NÃO importar daqui no código de produção: só \`src/dev/themeExplorer.ts\` e \`src/theme/applyTheme.ts\`.
- * O tema 01 vive em \`:root\` (main.css); os temas 02-06 vivem em \`themes.css\`.
+ * O tema 01 vive em \`:root\` (main.css); os temas 02-10 vivem em \`themes.css\`.
  */
 export interface Theme {
   id: string;
@@ -377,7 +472,7 @@ if (process.argv.includes('--write')) {
     .join('\n\n');
   writeFileSync(
     join(ROOT, 'src/theme/themes.css'),
-    `/**\n * Paletas 02-06 (GERADO por scripts/palette-check.mjs). Importado SOMENTE por src/dev/themeExplorer.ts:\n * não existe no build de produção. A paleta 01 vive em :root (main.css).\n */\n${themes}\n`,
+    `/**\n * Paletas 02-10 (GERADO por scripts/palette-check.mjs). Importado SOMENTE por src/dev/themeExplorer.ts:\n * não existe no build de produção. A paleta 01 vive em :root (main.css).\n */\n${themes}\n`,
   );
   writeFileSync(join(ROOT, 'src/theme/themes.ts'), themesTs());
   writeFileSync(join(ROOT, 'docs/palette-report.md'), text);
