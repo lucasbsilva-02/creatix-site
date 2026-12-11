@@ -50,10 +50,15 @@ describe('estrutura da página (PLAN-v3 §4 e §6)', () => {
       expect(sec).toMatch(/<ul class="deliv__list" aria-labelledby="entregas-/);
       // 4 cards de entrega por serviço: meta, título, descrição e informação complementar
       expect((sec.match(/<li class="dcard">/g) ?? []).length).toBe(4);
-      expect((sec.match(/class="dcard__meta"/g) ?? []).length).toBe(4);
       expect((sec.match(/class="dcard__extra"><span>(Para quem|Resultado)<\/span>/g) ?? []).length).toBe(4);
-      expect(sec).toMatch(/class="picto"/);
     }
+  });
+
+  it('sem eyebrows nem numerações decorativas (PLAN-v5 §7)', () => {
+    expect(html).not.toMatch(/class="(eyebrow|dcard__meta|model__meta|pillar__n|statement__n|deliv__label|how__label)"/);
+    expect(html).not.toMatch(/Serviço \d+ de \d+/);
+    // a numeração do processo (sequência real) permanece
+    expect((html.match(/class="step__n"/g) ?? []).length).toBe(5);
   });
 
   it('as entregas não trazem números, prazos ou métricas inventados', () => {

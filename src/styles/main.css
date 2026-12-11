@@ -69,7 +69,7 @@
   --r: 3px;
   /* zona de transição entre seções com objeto (PLAN-v4 §5): cerca de 60–80 svh no desktop */
   --zone: 66svh;
-  --zone-sm: 40svh;
+  --zone-sm: 120svh;
 }
 
 *,
@@ -1701,7 +1701,7 @@ html.dbg-stages .stage::after {
     --pb: 2.5rem;
     --pad: clamp(1.1rem, 5.2vw, 1.75rem);
     --zone: 45svh;
-    --zone-sm: 30svh;
+    --zone-sm: 90svh;
   }
 
   /* cabeçalho: lockup + Contato + menu */
