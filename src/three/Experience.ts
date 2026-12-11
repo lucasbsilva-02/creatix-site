@@ -103,6 +103,8 @@ interface DebugApi {
   pointer(x: number, y: number, inside: boolean): void;
   tap(x: number, y: number): void;
   hoverInfo(): { id: string | null; S: number; want: boolean };
+  /** centros projetados (px) das partes interativas (proxies) de um objeto no quadro atual */
+  hoverPoints(id: string): { x: number; y: number }[];
   /** congela o relógio de animação ociosa (para diffs de pixels) */
   freezeTime(on: boolean): void;
   /** simula um rAF sem esperar (avança dt segundos) */
@@ -1286,6 +1288,7 @@ export class Experience {
       },
       timelines() {
         const out: ReturnType<DebugApi['timelines']> = {};
+        self.updateTimelines();
         for (const [id, t] of self.tl) out[id] = { pForm: t.pForm, pFrag: t.pFrag, front: t.front, hover: id === self.hv.id ? self.hv.S : 0, stageTop: t.stageTop, titleTop: t.titleTop, stageCy: t.stageTop + t.stageH / 2, stageH: t.stageH, sectionBottom: t.sectionBottom };
         return out;
       },
@@ -1299,6 +1302,16 @@ export class Experience {
         self.ptr.tapX = (x / Math.max(1, window.innerWidth)) * 2 - 1;
         self.ptr.tapY = -((y / Math.max(1, window.innerHeight)) * 2 - 1);
         self.ptr.tapPx = x; self.ptr.tapPy = y; self.ptr.tap = true; self.dirty = true;
+      },
+      hoverPoints(id) {
+        const o = self.solids.get(id as Exclude<ObjectId, 'logo'>);
+        if (!o) return [];
+        self.scene.updateMatrixWorld(true);
+        return (o.hitMeshes ?? []).map((m) => {
+          const c = new THREE.Vector3().setFromMatrixPosition(m.matrixWorld);
+          const q = projectPx({ x: c.x, y: c.y, z: c.z }, self.viewport, { ...CAM, z: self.camera.position.z });
+          return { x: q.x, y: q.y };
+        });
       },
       hoverInfo() { return { id: self.hv.id, S: self.hv.S, want: self.hv.want }; },
       introRestart() {
