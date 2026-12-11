@@ -82,17 +82,16 @@ export function dustPair(s: number) {
   return { from: STATE_FORMATION[i], to: STATE_FORMATION[i + 1], mix: st - i };
 }
 
-/* ------------------------------------------------------------------------------------------------ matéria v5 */
+/* ------------------------------------------------------------------------------------------------ matéria v6 */
 
 /**
- * Lógica de formação (PLAN-v5 §4). Tudo é função analítica do estado contínuo `s`, então rolar para trás é exatamente
- * o caminho inverso. Em cada vão [i, i+1] (m = s - i):
- *   - o objeto que SAI (A) perde a malha de cima para baixo (frente descendente) e solta as partículas na mesma ordem,
- *     pela normal da superfície, para um fluxo coeso;
- *   - o objeto que ENTRA (B) recebe as partículas de baixo para cima (chegada t = h·0,85 + jitter·0,15) e a malha é
- *     revelada por uma frente ascendente logo atrás das partículas que pousam;
- *   - sem objeto (seção 2 e 9) as partículas esperam num reservatório abaixo da borda inferior da viewport.
- * A altura `h` é a normalizada no eixo vertical de tela (y de mundo) do objeto.
+ * Matéria v6 (PLAN-v6 §2–3). Cada objeto tem a sua timeline, função pura dos retângulos reais do DOM (palco, título,
+ * seção) no quadro atual: `pForm` (0 → 1 quando o título chega à linha de leitura), permanência e `pFrag` (0 → 1 na
+ * saída). Nada de mola nem atraso: rolar para trás é exatamente o caminho inverso.
+ *
+ * A altura `h` das frentes é a normalizada no eixo vertical de tela (y de mundo) do objeto. Formação: as partículas
+ * chegam de baixo para cima (t = h·0,85 + jitter·0,15) e a malha é revelada por uma frente ascendente logo atrás;
+ * fragmentação: a frente desce e solta as partículas na mesma ordem.
  */
 export const BUILD = {
   /** espessura da banda de transição da frente (fração da altura) */
@@ -100,82 +99,116 @@ export const BUILD = {
   /** peso da altura e do jitter no tempo de saída/chegada */
   rise: 0.85,
   jitter: 0.15,
-  /** duração (em m) do voo: do/para o reservatório e entre dois objetos (o resto da espera é a partícula parada na malha-fantasma) */
-  flightRes: 0.22,
-  flightObj: 0.28,
+  /** duração (na escala de tempo da matéria) do voo de uma partícula, de/para a superfície */
+  flight: 0.34,
 } as const;
 /** valor da frente com a malha inteira (banda e folga incluídas) */
 export const FRONT_FULL = 1 + BUILD.band + 0.01;
+/** a escala de tempo da matéria estende [0,1] em 1 + FLIGHT_PAD para o último voo terminar em pForm = 1 / pFrag = 1 */
+export const FLIGHT_PAD = BUILD.flight * 1.1;
 
 export type Win = readonly [number, number];
-export interface TransitionPlan {
-  /** janela de saída de A (m), se A é um objeto */
-  leave: Win;
-  /** janela de chegada em B (m), se B é um objeto */
-  arrive: Win;
-}
-/** Janelas por vão i → i+1. Estado 3: chegada a partir de s = 2,4, frente de construção de 2,5 a 3,0 (o platô começa em 3). */
-export const PLANS: Record<number, TransitionPlan> = {
-  1: { leave: [0.0, 0.42], arrive: [0, 0] },
-  2: { leave: [0, 0], arrive: [0.4, 1.0] },
-  3: { leave: [0.0, 0.42], arrive: [0.4, 1.0] },
-  4: { leave: [0.0, 0.42], arrive: [0.4, 1.0] },
-  5: { leave: [0.0, 0.42], arrive: [0.4, 1.0] },
-  6: { leave: [0.0, 0.42], arrive: [0.4, 1.0] },
-  7: { leave: [0.0, 0.42], arrive: [0.4, 1.0] },
-  8: { leave: [0.0, 0.42], arrive: [0, 0] },
-  10: { leave: [0, 0], arrive: [0.3, 0.95] },
-};
-const NO_PLAN: TransitionPlan = { leave: [0, 0], arrive: [0, 0] };
+const FULL_WIN: Win = [0, 1];
 
 /** Frente de construção (0 … FRONT_FULL) do objeto que CHEGA: sobe linearmente atrás das partículas que pousam. */
-export function frontArriving(m: number, win: Win): number {
+export function frontArriving(m: number, win: Win = FULL_WIN): number {
   const [r0, r1] = win;
   if (r1 <= r0) return FRONT_FULL;
   const c0 = r0 + (r1 - r0) * BUILD.jitter;
   return FRONT_FULL * clamp((m - c0) / (r1 - c0));
 }
 /** Frente do objeto que SAI: desce de cima para baixo, na ordem em que as partículas se soltam. */
-export function frontLeaving(m: number, win: Win): number {
+export function frontLeaving(m: number, win: Win = FULL_WIN): number {
   const [l0, l1] = win;
   if (l1 <= l0) return FRONT_FULL;
   return FRONT_FULL * (1 - clamp((m - l0) / ((l1 - l0) * BUILD.rise)));
 }
 
-/** Frente da malha de um objeto cujo estado-casa é `home` (chega no vão home-1, sai no vão home). */
-export function frontFor(home: number, s: number): number {
-  if (s >= home) return frontLeaving(s - home, (PLANS[home] ?? NO_PLAN).leave);
-  return frontArriving(s - (home - 1), (PLANS[home - 1] ?? NO_PLAN).arrive);
+/** Tempo da matéria na formação (−FLIGHT_PAD … 1) e na fragmentação (0 … 1 + FLIGHT_PAD) em função dos progressos. */
+export const formTime = (pForm: number) => -FLIGHT_PAD + (1 + FLIGHT_PAD) * clamp(pForm);
+export const fragTime = (pFrag: number) => (1 + FLIGHT_PAD) * clamp(pFrag);
+
+/**
+ * Frente da malha de um objeto: sobe com pForm (chega a FRONT_FULL exatamente em pForm = 1) e desce com pFrag.
+ * Inteira (FRONT_FULL) em todo o intervalo formado.
+ */
+export function objectFront(pForm: number, pFrag: number): number {
+  if (pFrag > 0) return frontLeaving(fragTime(pFrag));
+  return frontArriving(formTime(pForm));
+}
+/** Aparecimento do acabamento (reflexos) de um objeto em função da frente: 0..1. Completo em pForm = 1. */
+export const finishFromFront = (front: number) => smoothstep(0.55, FRONT_FULL, front);
+
+/** Frente da logo: sempre inteira fora da abertura (v6: a logo não fragmenta). */
+export const logoFront = (_s?: number) => FRONT_FULL;
+
+/* ---------------------------------------------------------------------------------------- timelines por objeto */
+
+/** Constantes das timelines (frações da altura da viewport), por breakpoint. Único lugar para ajustar o ritmo. */
+export interface Timeline {
+  /** o topo do palco cruza `enter`·vh: começa a formar */
+  enter: number;
+  /** linha de leitura: o topo do título chega aqui com o objeto formado */
+  read: number;
+  /** distância mínima de rolagem (vh) da formação */
+  floorForm: number;
+  /** permanência mínima (vh) com o objeto inteiro e parado */
+  hold: number;
+  /** saída pelo centro do palco: de `exit0`·vh a `exit1`·vh */
+  exit0: number;
+  exit1: number;
+  /** saída pela base da seção (cobre o sticky): de `secB0`·vh a `secB1`·vh */
+  secB0: number;
+  secB1: number;
+}
+export const MOBILE_MAX_WIDTH = 700;
+export const TIMELINE: { desktop: Timeline; mobile: Timeline } = {
+  desktop: { enter: 0.95, read: 0.4, floorForm: 0.35, hold: 0.2, exit0: 0.3, exit1: 0.06, secB0: 0.8, secB1: 0.4 },
+  mobile: { enter: 0.95, read: 0.55, floorForm: 0.35, hold: 0.15, exit0: 0.3, exit1: 0.06, secB0: 0.8, secB1: 0.4 },
+};
+export const timelineFor = (viewportWidth: number): Timeline => (viewportWidth < MOBILE_MAX_WIDTH ? TIMELINE.mobile : TIMELINE.desktop);
+
+/** Retângulos reais do DOM (px de viewport, y para baixo) no quadro atual. */
+export interface TimelineRects {
+  vh: number;
+  stageTop: number;
+  stageH: number;
+  titleTop: number;
+  sectionBottom: number;
+  /** o título e o palco ficam fixos (seção sticky): a trava de permanência não se aplica */
+  pinned?: boolean;
+}
+export interface TimelineOut {
+  pForm: number;
+  pFrag: number;
+  /** distância (px de rolagem) que falta para o título chegar à linha de leitura (negativa depois) */
+  d: number;
+  /** distância equivalente ao início da formação (já com o piso) */
+  d0: number;
 }
 
-/** Frente da logo: presente desde o início, sai no vão 1→2, volta (plana) no vão 10→11. */
-export function logoFront(s: number): number {
-  if (s <= 1) return FRONT_FULL;
-  if (s <= 6) return frontFor(1, s);
-  return frontFor(11, s);
+export function objectTimeline(r: TimelineRects, t: Timeline): TimelineOut {
+  const vh = r.vh;
+  const d = r.titleTop - t.read * vh;
+  const d0 = Math.max(t.enter * vh + (r.titleTop - r.stageTop) - t.read * vh, t.floorForm * vh);
+  const pForm = clamp(1 - d / d0);
+  const cy = r.stageTop + r.stageH / 2;
+  const pStage = clamp((t.exit0 * vh - cy) / ((t.exit0 - t.exit1) * vh));
+  const pSec = clamp((t.secB0 * vh - r.sectionBottom) / ((t.secB0 - t.secB1) * vh));
+  let pFrag = Math.max(pStage, pSec);
+  // nunca antes do fim da formação + permanência (rampa curta para não haver salto)
+  if (!r.pinned) pFrag = Math.min(pFrag, clamp((-d - t.hold * vh) / (0.12 * vh)));
+  if (pForm < 1) pFrag = 0;
+  return { pForm, pFrag, d, d0 };
 }
 
-/** Dissolução (0 = sólido, 1 = sumiu) equivalente à frente; só para decisões de visibilidade/compatibilidade. */
-export const dissolveFromFront = (f: number) => 1 - clamp(f / FRONT_FULL);
-export function dissolveFor(home: number, s: number): number {
-  return dissolveFromFront(frontFor(home, s));
-}
-export function logoDissolve(s: number): number {
-  return dissolveFromFront(logoFront(s));
-}
-
-/** Aparecimento do acabamento (reflexos) de um objeto em função da frente: 0..1. */
-export function finishFor(home: number, s: number): number {
-  return smoothstep(0.55, FRONT_FULL, frontFor(home, s));
-}
-
-/** Transição em curso: de qual formação para qual, a fração m e o plano. `none` quando origem e destino coincidem. */
-export function transitionAt(s: number) {
-  const st = clamp(s, 0, STATE_COUNT - 1);
-  const i = Math.min(STATE_COUNT - 2, Math.floor(st));
-  const from = STATE_FORMATION[i];
-  const to = STATE_FORMATION[i + 1];
-  return { index: i, m: st - i, from, to, none: from === to, plan: PLANS[i] ?? NO_PLAN };
+/**
+ * Progresso linear 0..1 da logo (rolagem 0 → o título da seção 1 chega à linha de leitura). `titleTop` é o topo atual
+ * do título da seção 1 na viewport e `scrollY` a rolagem; o comprimento total independe da posição atual.
+ */
+export function logoScrollProgress(scrollY: number, titleTop: number, vh: number, t: Timeline): number {
+  const total = Math.max(0.35 * vh, titleTop + scrollY - t.read * vh);
+  return clamp(scrollY / total);
 }
 
 /* ------------------------------------------------------------------------------------------------ mola */
@@ -209,18 +242,16 @@ export function stepSpring(sp: Spring, target: number, dt: number, halfLife = 0.
 export const easeInOutSine = (t: number) => 0.5 - 0.5 * Math.cos(Math.PI * clamp(t));
 
 /**
- * Progresso único `p` (0..1) da logo no vão 0→1 (PLAN-v5 §3): volume, perspectiva, luz e posição derivam todos dele,
+ * Progresso único `p` (0..1) da logo entre a rolagem 0 e o título da seção 1 na linha de leitura (PLAN-v6 §4): volume, perspectiva, luz e posição derivam todos dele,
  * distribuídos por todo o vão. 0 = plana, de frente, sem luz (casa com o SVG); 1 = com volume e luz dramática.
  */
-export function logoProgress(s: number): number {
-  if (s <= 6) return easeInOutSine(s);
-  return 1;
+export function logoProgress(u: number): number {
+  return easeInOutSine(u);
 }
 
-/** Volume da logo ao longo da rolagem (0 = plana, 1 = com volume). Volta a 0 ao chegar no estado 11. */
-export function logoVolume(s: number): number {
-  if (s <= 6) return logoProgress(s);
-  return 1 - smoothstep(10.5, 10.95, s);
+/** Volume da logo (0 = plana, 1 = com volume) em função do progresso linear u da rolagem 0 → seção 1. */
+export function logoVolume(u: number): number {
+  return logoProgress(u);
 }
 
 /** Bezier cúbica 2D (posição da logo entre o centro do hero e o palco 1). */

@@ -16,8 +16,9 @@ import * as THREE from 'three';
  * normalizada em y de mundo entre `uDzY.x` e `uDzY.x + 1/uDzY.y`. O shader das partículas (matter.ts) usa a mesma
  * altura e a mesma frente, então o que pousa acima da frente é partícula e abaixo dela é material sólido.
  *
- * Hover (v5 §5): a malha NÃO é descartada. Na região só há um recuo de luminância de até 15% (perfil gaussiano);
- * quem se expande são as partículas (matter.ts).
+ * Hover (v6 §5): o objeto inteiro vira partículas. `uDzHG` (0..1) é a dissolução GLOBAL da malha: o fragmento some
+ * quando `k ≥ (1 − uDzHG)·1,12 − 0,06`, com `k = ruído·0,45 + altura·0,55` (borda com ruído; o topo some primeiro e,
+ * na volta, a malha reaparece de baixo para cima). O shader das partículas (matter.ts) usa o mesmo `k`.
  */
 export interface DissolveUniforms {
   /** 0 = sólido, 1 = sumiu */
@@ -37,6 +38,8 @@ export interface DissolveUniforms {
   /** xyz = centro local da região de hover; w = força 0..1 */
   uDzHover: { value: THREE.Vector4 };
   uDzHoverR: { value: number };
+  /** dissolução global do hover (0 = inteira, 1 = sumiu por completo) */
+  uDzHG: { value: number };
   /** 0 = máscara por rank (abertura/legado), 1 = frente de construção */
   uDzMode: { value: number };
   /** altura da frente (0 … FRONT_FULL) e espessura da banda */
@@ -73,6 +76,7 @@ export function createDissolve(seed = 0): DissolveUniforms {
     uDzNoiseK: { value: 2.4 },
     uDzHover: { value: new THREE.Vector4(0, 0, 0, 0) },
     uDzHoverR: { value: 0.3 },
+    uDzHG: { value: 0 },
     uDzMode: { value: 0 },
     uDzFront: { value: 9 },
     uDzBand: { value: 0.05 },
@@ -103,6 +107,12 @@ float dzNoiseS(vec3 x, float seed) {
   return mix(mix(mix(dzHashS(i, seed), dzHashS(i + vec3(1,0,0), seed), f.x), mix(dzHashS(i + vec3(0,1,0), seed), dzHashS(i + vec3(1,1,0), seed), f.x), f.y),
              mix(mix(dzHashS(i + vec3(0,0,1), seed), dzHashS(i + vec3(1,0,1), seed), f.x), mix(dzHashS(i + vec3(0,1,1), seed), dzHashS(i + vec3(1,1,1), seed), f.x), f.y), f.z);
 }
+// campo de limiar do hover global (a mesma conta no shader das partículas)
+float dzHoverK(vec3 lp, float k, float seed, float h) {
+  float n = dzNoiseS(lp * k * 2.0, seed + 2.0) * 0.65 + dzNoiseS(lp * k * 5.3, seed + 4.0) * 0.35;
+  return n * 0.45 + h * 0.55;
+}
+float dzHoverThr(float hg) { return (1.0 - hg) * 1.12 - 0.06; }
 float dzThr(float rank, vec3 lp, float k, float seed) {
   vec3 q = lp * k;
   float n = dzNoiseS(q, seed) * 0.6 + dzNoiseS(q * 2.7, seed) * 0.4;
@@ -123,7 +133,7 @@ uniform vec3 uDzVolInv;
 uniform float uDzNoiseK;
 uniform vec4 uDzHover;
 uniform float uDzHoverR;
-uniform float uDzMode, uDzFront, uDzBand;
+uniform float uDzMode, uDzFront, uDzBand, uDzHG;
 uniform vec2 uDzY;
 varying vec3 vDzP;
 ${DZ_NOISE_GLSL}
@@ -143,7 +153,7 @@ const FRAG_DISCARD = /* glsl */ `
 float dzEdge = 0.0;
 float dzHov = 0.0;
 bool dzBuild = uDzMode > 0.5;
-if ((dzBuild ? uDzFront < ${(1.06).toFixed(3)} : uDissolve > 0.001) || uDzHover.w > 0.001) {
+if ((dzBuild ? uDzFront < ${(1.06).toFixed(3)} : uDissolve > 0.001) || uDzHover.w > 0.001 || uDzHG > 0.001) {
   vec3 dzLp = (uDzInv * vec4(vDzP, 1.0)).xyz;
   if (dzBuild) {
     if (uDzFront < ${(1.06).toFixed(3)}) {
@@ -160,6 +170,13 @@ if ((dzBuild ? uDzFront < ${(1.06).toFixed(3)} : uDissolve > 0.001) || uDzHover.
     float dzX = (1.0 - uDissolve) * 1.25 - 0.12;
     if (dzX < dzTh) discard;
     dzEdge = 1.0 - smoothstep(0.0, 0.035, dzX - dzTh);
+  }
+  if (uDzHG > 0.001) {
+    float dzHh = clamp((vDzP.y - uDzY.x) * uDzY.y, 0.0, 1.0);
+    float dzHk = dzHoverK(dzLp, uDzNoiseK, uDzSeed, dzHh);
+    float dzHt = dzHoverThr(uDzHG);
+    if (dzHk >= dzHt) discard;
+    dzEdge = max(dzEdge, 1.0 - smoothstep(0.0, 0.06, dzHt - dzHk));
   }
   if (uDzHover.w > 0.001) {
     // recuo de luminância (sem furo): perfil gaussiano em torno do ponto de impacto
@@ -197,13 +214,13 @@ export function patchDissolve(
 /** Material padrão com a máscara + o material de profundidade equivalente (sombras que também revelam). */
 export function dissolvable<T extends THREE.MeshStandardMaterial>(mat: T, u: DissolveUniforms) {
   mat.onBeforeCompile = (shader) => patchDissolve(shader, u, true);
-  mat.customProgramCacheKey = () => 'dz-std5';
+  mat.customProgramCacheKey = () => 'dz-std6';
   return mat;
 }
 
 export function dissolveDepthMaterial(u: DissolveUniforms) {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   m.onBeforeCompile = (shader) => patchDissolve(shader, u, false);
-  m.customProgramCacheKey = () => 'dz-depth5';
+  m.customProgramCacheKey = () => 'dz-depth6';
   return m;
 }

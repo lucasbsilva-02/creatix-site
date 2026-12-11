@@ -20,8 +20,8 @@ import {
 } from './logo3d';
 import { buildSolid, QUALITY, type SolidObject } from './objects';
 import {
-  dissolveFromFront, dustAlpha, dustPair, finishFor, frontFor, logoFront, logoPath, logoProgress, logoVolume, smoothstep,
-  STATE_COUNT, STATE_OBJECT, stepSpring,
+  dustAlpha, dustPair, finishFromFront, FRONT_FULL, logoPath, logoProgress, logoScrollProgress, logoVolume, objectFront,
+  objectTimeline, smoothstep, stepSpring, timelineFor,
   type FormationId, type ObjectId, type Spring,
 } from './scrollState';
 
@@ -55,6 +55,28 @@ const HOME: Record<Exclude<ObjectId, 'logo'>, number> = { software: 3, ia: 4, si
 const LOGO_RY = -0.62;
 const LOGO_RX = -0.12;
 
+/** Hover do objeto inteiro (PLAN-v6 §5): tempos em segundos e geometria da zona estável. */
+const HOVER = {
+  up: 0.55,
+  down: 0.9,
+  /** recolhimento quando o objeto começa a sair (não está mais inteiro) */
+  fast: 0.25,
+  /** toque: sobe, segura, desce */
+  pulse: [0.35, 0.5, 1.2] as const,
+  /** folga da elipse do casco depois de fragmentado */
+  hysteresis: 1.08,
+  /** da caixa projetada à elipse (entre a inscrita, 1, e a circunscrita, √2) */
+  ellipse: 1.2,
+};
+const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
+const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+/** inversa numérica de uma curva monótona 0..1 → 0..1 */
+function invertEase(f: (t: number) => number, y: number) {
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (f(m) < y) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+
 const root = () => document.documentElement;
 const CL_LEN = centerlineLength();
 
@@ -70,9 +92,17 @@ interface DebugApi {
   forceCritical(on: boolean | null): void;
   /** posiciona o estado contínuo (sem mola) e desenha; para sequências de quadros */
   seek(s: number): void;
-  /** partículas com alfa ≥ 0,5 no estado s (réplica em CPU) */
-  matterVisible(s: number): number;
-  matterInfo(): { particles: number; mainVisible: boolean; hoverVisible: boolean; introParticles: number; calls: number };
+  /** conjuntos de partículas desenhados agora (0 nos platôs e na seção 2) */
+  matterVisible(): number;
+  matterInfo(): { particles: number; mainVisible: boolean; hoverVisible: boolean; introParticles: number; calls: number; active: string[] };
+  /** timeline de cada objeto no quadro atual (pForm, pFrag, frente, hover) */
+  timelines(): Record<string, { pForm: number; pFrag: number; front: number; hover: number; stageTop: number; titleTop: number; stageCy: number; stageH: number; sectionBottom: number }>;
+  /** progresso linear e volume da logo no quadro atual */
+  logoInfo(): { lin: number; vol: number; visible: boolean };
+  /** simula o ponteiro (px CSS) sem eventos */
+  pointer(x: number, y: number, inside: boolean): void;
+  tap(x: number, y: number): void;
+  hoverInfo(): { id: string | null; S: number; want: boolean };
   /** congela o relógio de animação ociosa (para diffs de pixels) */
   freezeTime(on: boolean): void;
   /** simula um rAF sem esperar (avança dt segundos) */
@@ -124,6 +154,16 @@ export class Experience {
   private fbox = new Map<FormationId, THREE.Box3>();
   private tmpV = new THREE.Vector3();
   private fronts = new Map<string, number>();
+  /** timeline por objeto no quadro atual */
+  private tl = new Map<string, { pForm: number; pFrag: number; front: number; stageTop: number; stageH: number; titleTop: number; sectionBottom: number }>();
+  private titleCache = new Map<number, Element | null>();
+  private sectionCache = new Map<number, Element | null>();
+  private logoLin = 0;
+  private logoVol = 0;
+  private logoShown = false;
+  /** algum objeto sólido está desenhado (parcial ou inteiro) no quadro atual */
+  private anyObject = false;
+  private needNow = new Set<string>();
 
   // estado
   private viewport: Viewport = { w: 1, h: 1 };
@@ -172,13 +212,15 @@ export class Experience {
 
   // interação (desktop: seguir o mouse e fragmentar por hover; touch: pulso no toque)
   private fine = false;
-  private ptr = { x: 0, y: 0, inside: false, moved: false, tapX: 0, tapY: 0, tap: false };
+  private ptr = { x: 0, y: 0, px: 0, py: 0, inside: false, moved: false, tapX: 0, tapY: 0, tapPx: 0, tapPy: 0, tap: false };
   private follow = { yaw: 0, pitch: 0, x: 0, y: 0, cx: 0, cy: 0 };
   private ray = new THREE.Raycaster();
   private hv = {
-    id: null as Exclude<ObjectId, 'logo'> | null, lin: 0, want: false,
-    c: new THREE.Vector3(), target: new THREE.Vector3(), pulse: -1, has: false,
+    id: null as Exclude<ObjectId, 'logo'> | null,
+    /** tempo linear 0..1 da subida/descida; S = ease(lin) (easeOutCubic subindo, easeInOutCubic descendo) */
+    lin: 0, S: 0, want: false, rising: true, pulse: -1, sinceRay: 0, scrollY: -1,
   };
+  private hitCache = new Map<string, THREE.Object3D[]>();
 
   constructor(private canvas: HTMLCanvasElement, private opts: ExperienceOptions) {
     performance.mark('scene-start');
@@ -246,7 +288,7 @@ export class Experience {
     const forced = import.meta.env?.DEV ? new URLSearchParams(location.search).get('matter') : null;
     const combo = forced && forced in MATTER_COMBOS ? MATTER_COMBOS[forced as ComboId] : null;
     this.matter = new Matter({ count: combo?.count ?? MATTER_COUNT[opts.tier], px: combo?.px ?? MATTER_PX[opts.tier], fov: CAM.fov, camZ: CAM.z }, this.logoU);
-    this.scene.add(this.matter.points, this.matter.hoverPoints);
+    this.scene.add(this.matter.group);
     this.fine = !opts.reducedMotion && window.matchMedia('(pointer: fine)').matches;
     window.addEventListener('pointermove', this.onPointerMove, { passive: true });
     window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
@@ -322,7 +364,6 @@ export class Experience {
     };
 
     // críticas, na ordem em que o trabalho da thread principal e o do Worker se sobrepõem
-    add('logo', 'logo:samples', true, (sync) => kick('logo', () => this.logoGeo, 3, 4, sync));
     solidTasks('software', true, false);
     add('shared', 'env', true, () => {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -333,17 +374,7 @@ export class Experience {
       this.dust.setSamples('cloud', cloudSamples(n));
       this.dust.setSamples('vortex', vortexSamples(n));
     });
-    add('logo', 'logo:formation', true, async (sync) => {
-      const set = await settle('logo', sync);
-      this.bakeFormation('logo', set, new THREE.Vector3(0, 1, 0));
-      this.dust.setSamples('logo', set.pos.subarray(0, n * 3));
-    });
-    add('logo', 'logo:rank', true, () => {
-      const set = this.sets.get('logo')!;
-      applyRankVolume(this.logoDz, buildRankVolume(set), set.radius);
-      this.sets.delete('logo');
-      this.sampleArgs.delete('logo');
-    });
+    // v6: a logo não tem conjunto de partículas nem dissolução fora da abertura (sem amostras, sem volume de rank)
     // todos os shaders da cena (logo, objeto do estado 3, matéria, poeira, abertura) compilam antes do criticalReady
     add('shared', 'compile', true, () => this.compileVisible());
     // tardias, na ordem de uso (estados 4–8)
@@ -472,7 +503,7 @@ export class Experience {
 
   /* ------------------------------------------------------------------------------------ API */
 
-  setState(s: number) {
+  setState(s: number, _scrollY?: number) {
     this.stateTarget = s;
     if (this.opts.reducedMotion) this.state = s;
     this.dirty = true;
@@ -643,7 +674,7 @@ export class Experience {
     const settled = !inIntro && s === this.stateTarget && !this.interacting();
     const needed = this.neededObjects(s, inIntro);
     const faq = Math.abs(s - 10) < 0.02;
-    const logoDom = this.handoffDone && this.logoMode === 'dom' && !needed.solids.size && dustAlpha(s) <= 0.002;
+    const logoDom = this.handoffDone && this.logoMode === 'dom' && !this.anyObject && dustAlpha(s) <= 0.002;
     if (settled && (faq || logoDom) && !this.dirty) return false;
 
     this.pose(s, needed, dt);
@@ -651,25 +682,68 @@ export class Experience {
     return true;
   }
 
+  /**
+   * Objetos que a página pode precisar em breve (palco perto da viewport): garante que estejam construídos
+   * (nunca bloqueia: o que o visitante alcançar antes do pré-carregamento é construído agora). O desenho em si segue
+   * a timeline de cada objeto (`updateTimelines`).
+   */
   private neededObjects(s: number, inIntro: boolean) {
-    const lo = Math.min(STATE_COUNT - 1, Math.max(0, Math.floor(s)));
-    const hi = Math.min(STATE_COUNT - 1, lo + 1);
-    const ids = new Set<ObjectId>();
-    for (const k of [lo, hi]) {
-      const id = STATE_OBJECT[k];
-      if (id) ids.add(id);
-    }
     const solids = new Set<Exclude<ObjectId, 'logo'>>();
-    for (const id of ids) if (id !== 'logo') solids.add(id);
-    // nunca bloquear: o que o visitante alcançou antes de o pré-carregamento terminar é construído agora
     if (!inIntro) {
-      for (const id of ids) {
-        const restingLogo = id === 'logo' && (s < 0.02 || s > 10.98);
-        if (!restingLogo && !this.pre.isReady(id)) this.pre.ensure(id);
+      const vh = window.innerHeight;
+      for (const id of Object.keys(HOME) as (keyof typeof HOME)[]) {
+        const el = this.stageEl(HOME[id]);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        if (r.top < vh * 2.2 && r.bottom > -vh) {
+          solids.add(id);
+          if (!this.pre.isReady(id)) this.pre.ensure(id);
+        }
       }
       if (s > 0.5 && !this.pre.isReady('cloud')) this.pre.ensure('cloud');
     }
-    return { logo: inIntro || ids.has('logo'), solids };
+    return { solids };
+  }
+
+  private elementIn(cache: Map<number, Element | null>, n: number, find: () => Element | null) {
+    let el = cache.get(n) ?? null;
+    if (!el || !el.isConnected) {
+      el = find();
+      cache.set(n, el);
+    }
+    return el;
+  }
+
+  /** Seção e título (h2.title; senão o primeiro título/frase da seção) do palco `n`. */
+  private sectionOf(n: number) {
+    return this.elementIn(this.sectionCache, n, () => this.stageEl(n)?.closest('section') ?? null);
+  }
+  private titleOf(n: number) {
+    return this.elementIn(this.titleCache, n, () => {
+      const sec = this.sectionOf(n);
+      return sec?.querySelector('h2.title') ?? sec?.querySelector('h1, h2, h3, .statement') ?? null;
+    });
+  }
+
+  /** Timeline (PLAN-v6 §2) de cada objeto, calculada dos retângulos reais do DOM do quadro atual. */
+  private updateTimelines() {
+    const vh = window.innerHeight;
+    const t = timelineFor(window.innerWidth);
+    for (const id of Object.keys(HOME) as (keyof typeof HOME)[]) {
+      const n = HOME[id];
+      const stage = this.stageEl(n);
+      const sec = this.sectionOf(n);
+      const title = this.titleOf(n);
+      let out = { pForm: 0, pFrag: 0 };
+      let sr = { top: vh * 3, height: 0 }, tr = { top: vh * 3 }, br = { bottom: vh * 4 };
+      if (stage && sec && title) {
+        sr = stage.getBoundingClientRect();
+        tr = title.getBoundingClientRect();
+        br = sec.getBoundingClientRect();
+        if (sr.height > 0) out = objectTimeline({ vh, stageTop: sr.top, stageH: sr.height, titleTop: tr.top, sectionBottom: br.bottom, pinned: id === 'processo' }, t);
+      }
+      this.tl.set(id, { ...out, front: objectFront(out.pForm, out.pFrag), stageTop: sr.top, stageH: sr.height, titleTop: tr.top, sectionBottom: br.bottom });
+    }
   }
 
   /* ----------------------------------------------------------------------------------- pose */
@@ -731,12 +805,18 @@ export class Experience {
     this.camera.position.z = CAM.z;
     this.camera.rotation.z = 0;
 
-    // --- logo
-    const logoFrontV = inIntro ? 0 : logoFront(s);
-    const logoDissolveV = inIntro ? 1 : dissolveFromFront(logoFrontV);
-    const vol = inIntro ? 0 : logoVolume(s);
-    // um único progresso p (easeInOutSine) cobre o vão 0→1: volume, perspectiva, luz e posição saem todos dele
-    const lp = inIntro ? 0 : logoProgress(s);
+    // --- timelines por objeto (retângulos reais do DOM) e logo
+    if (!inIntro) this.updateTimelines();
+    const scrollY = window.scrollY;
+    const title1 = this.titleOf(1);
+    const tline = timelineFor(window.innerWidth);
+    // progresso linear da logo: rolagem 0 → título da seção 1 na linha de leitura (sem mola, sem atraso)
+    const lin = inIntro ? 0 : title1 ? logoScrollProgress(scrollY, title1.getBoundingClientRect().top, window.innerHeight, tline) : THREE.MathUtils.clamp(s, 0, 1);
+    const closing = !inIntro && s > 5;
+    const vol = inIntro || closing ? 0 : logoVolume(lin);
+    const lp = inIntro ? 0 : logoProgress(lin);
+    this.logoLin = lin;
+    this.logoVol = vol;
     const stage0 = this.stageRect(0);
     const stage1 = this.stageRect(1);
     const stage11 = this.stageRect(11);
@@ -746,12 +826,13 @@ export class Experience {
     const rx = LOGO_RX * vol + fw.pitch * vol;
     let pos: { x: number; y: number } = f0.pos;
     let scale = f0.scale;
-    if (!inIntro && s > 5) {
+    if (closing) {
       const f = this.flatFit(11, stage11 ?? fallbackRect(vp));
       pos = f.pos;
       scale = f.scale;
-    } else if (!inIntro && s > 0) {
-      // 0 → 1: do símbolo plano do hero ao encaixe com volume do estado 1, por uma bezier suave (sem atalho em linha reta)
+    } else if (!inIntro && lin > 0) {
+      // hero → seção 1: do símbolo plano do hero ao encaixe com volume do palco 1, por uma bezier suave; depois fica no
+      // palco 1 (que rola com a seção) e sai com ela
       const r1 = stage1 ?? fallbackRect(vp);
       const f1 = fitPointsToRect(this.logoHull, r1, vp, CAM);
       pos = logoPath(f0.pos, f1.position, lp);
@@ -768,32 +849,44 @@ export class Experience {
     // meia espessura de suavização do desenho, em unidades de u (≈ 1,2 px)
     const pxLen = CL_LEN * LOGO_K * scale / worldPerPx(0, vp, CAM);
     this.logoU.uSoft.value = 1.2 / Math.max(50, pxLen);
-    this.logoDz.uDissolve.value = logoDissolveV;
+    // v6: a logo nunca se dissolve fora da abertura
+    this.logoDz.uDissolve.value = inIntro ? 1 : 0;
     this.logoDz.uDzCenter.value.copy(this.logoPivot.position);
     this.logoDz.uDzInvR.value = 1 / (LOGO_W * 0.6 * scale);
 
+    // visível enquanto o palco 1 (que rola com a seção) ainda aparece; no encerramento, quando o palco 11 se aproxima
+    const vhPx = window.innerHeight;
+    const logoVisible = !inIntro && (closing ? (stage11 ? stage11.y < vhPx * 1.05 : s > 9.5) : stage1 ? stage1.y + stage1.h > -vhPx * 0.1 : s < 2);
+    this.logoShown = logoVisible;
     const flatNow = vol === 0;
-    const nearAnchor = !inIntro && (s <= 0 || s >= 10.95) && logoDissolveV === 0;
+    const nearAnchor = !inIntro && (closing ? s >= 10.95 : scrollY <= 0.5);
     const atRest = flatNow && (nearAnchor || (inIntro && this.handoffDone));
     const wantDom = atRest && Math.abs(ry) < 0.002 && Math.abs(rx) < 0.002;
-    this.logoMesh.visible = (needed.logo || inIntro) && logoDissolveV < 0.999 && !(wantDom && this.lockMode !== 'webgl');
+    this.logoMesh.visible = logoVisible && !(wantDom && this.lockMode !== 'webgl');
     this.setLogoMode(inIntro || wantDom ? 'dom' : 'webgl');
     this.updateClosingReveal(wantDom && s > 5);
 
     // --- abertura: partículas, lockup plano em DOM, brilho e FLIP
     if (inIntro) this.updateIntro(t);
 
-    // --- objetos sólidos (os necessários na transição são sempre encaixados: a matéria usa as matrizes deles)
-    let focus: { c: THREE.Vector3; r: number; drama: number } | null = null;
+    // --- objetos sólidos: só os que a timeline diz que existem (parcial ou inteiro) ou estão em hover
+    let focus: { c: THREE.Vector3; r: number; drama: number; w: number } | null = null;
+    this.anyObject = false;
+    this.needNow.clear();
+    this.updateHoverState(dt, inIntro);
     for (const [id, o] of this.solids) {
-      const front = inIntro ? 0 : frontFor(HOME[id], s);
-      const dissolve = dissolveFromFront(front);
+      const tl = this.tl.get(id);
+      const hover = id === this.hv.id ? this.hv.S : 0;
+      const present = !inIntro && !!tl && tl.pForm > 0 && tl.pFrag < 1;
+      const front = present ? tl!.front : 0;
       this.fronts.set(id, front);
-      const need = !inIntro && needed.solids.has(id);
-      const on = need && dissolve < 0.999;
-      o.pivot.visible = on;
-      o.dz.uDissolve.value = dissolve;
-      if (!need) continue;
+      const need = present && (needed.solids.has(id) || hover > 0);
+      o.pivot.visible = need && (front > 0.002 || hover > 0);
+      if (!need) { o.dz.uDzHG.value = 0; continue; }
+      this.anyObject = true;
+      this.needNow.add(id);
+      o.dz.uDissolve.value = Math.max(1 - front / FRONT_FULL, hover);
+      o.dz.uDzHG.value = hover;
       const rect = this.stageRect(HOME[id]) ?? fallbackRect(vp);
       const fit = o.fitMode === 'sphere' ? fitSphereToRect(o.radius, rect, vp, CAM) : fitPointsToRect(o.hull, rect, vp, CAM);
       const wpp = worldPerPx(fit.position.z, vp, CAM);
@@ -807,12 +900,15 @@ export class Experience {
       this.fitScale.set(id, fit.scale);
       o.dz.uDzCenter.value.copy(o.pivot.position);
       o.dz.uDzInvR.value = 1 / Math.max(1e-3, o.radius * fit.scale);
-      if (on) this.applyFinish(o, finishFor(HOME[id], s));
-      if (!focus || dissolve < 0.5) focus = { c: o.pivot.position.clone(), r: o.radius * fit.scale, drama: 0.35 };
+      this.applyFinish(o, finishFromFront(front));
+      const weight = smoothstep(0.3, 0.9, front / FRONT_FULL) * (1 - (tl!.pFrag));
+      const fy = Math.abs(tl!.stageTop + tl!.stageH / 2 - window.innerHeight * 0.5);
+      const score = weight * 10 - fy / window.innerHeight;
+      if (weight > 0.05 && (!focus || score > focus.w)) focus = { c: o.pivot.position.clone(), r: o.radius * fit.scale, drama: 0.35, w: score };
     }
-    if (!focus || (this.logoMesh.visible && logoDissolveV < 0.5)) {
+    if (!focus || (this.logoMesh.visible && !this.anyObject)) {
       // a luz dramática também cresce com p (a logo plana não é iluminada)
-      focus = { c: this.logoPivot.position.clone(), r: LOGO_W * 0.6 * scale, drama: 0.35 + 0.65 * vol };
+      focus = { c: this.logoPivot.position.clone(), r: LOGO_W * 0.6 * scale, drama: 0.35 + 0.65 * vol, w: 0 };
     }
 
     // --- luzes: a key acompanha a rotação da logo (±8°) e deriva devagar
@@ -830,23 +926,17 @@ export class Experience {
     this.cloudM.compose(new THREE.Vector3(0, 0, -1), new THREE.Quaternion(), new THREE.Vector3(visH * (vp.w / vp.h) * 1.15, visH * 1.1, 4));
     this.dust.setMatrix('cloud', this.cloudM);
 
-    // frente de construção (mesma altura de mundo para a malha e para as partículas) e posicionamento da matéria
+    // frente de construção (mesma altura de mundo para a malha e para as partículas) e matéria por objeto
     this.logoDz.uDzInv.value.copy(this.logoMesh.matrixWorld).invert();
-    const logoR = LOGO_W * 0.6 * scale;
-    this.placeFormation('logo', this.logoMesh.matrixWorld, logoR, this.logoDz, inIntro ? null : logoFrontV);
-    for (const [id, o] of this.solids) {
-      o.dz.uDzInv.value.copy(o.group.matrixWorld).invert();
-      this.placeFormation(id, o.group.matrixWorld, o.radius * (this.fitScale.get(id) ?? 1), o.dz, inIntro ? 0 : (this.fronts.get(id) ?? 0), o);
-    }
     this.keyWorld.copy(this.rig.key.position).sub(this.rig.key.target.position).normalize();
     this.matter.setLight(this.keyWorld);
-    if (inIntro) {
-      this.matter.points.visible = false;
-      this.matter.setHover(null);
-    } else {
-      this.matter.update(s, this.time, this.dpr, reduced);
-      this.updateHover(dt, s);
+    this.matter.beginFrame(this.time, this.dpr, reduced);
+    for (const [id, o] of this.solids) {
+      o.dz.uDzInv.value.copy(o.group.matrixWorld).invert();
+      this.placeObject(id, o, !inIntro && this.needNow.has(id) ? this.tl.get(id) ?? null : null, id === this.hv.id ? this.hv.S : 0);
     }
+    this.matter.group.visible = !inIntro && this.matter.anyVisible;
+    if (!inIntro) this.updateHoverPick(s);
 
     // --- poeira: véu discreto (a abertura não usa poeira)
     const du = this.dust.material.uniforms;
@@ -863,31 +953,36 @@ export class Experience {
   }
 
   /**
-   * Posiciona uma formação para a matéria e liga a frente de construção da malha. A faixa de altura (y de mundo) vem da
-   * caixa local das amostras; sem amostras ainda (objeto não pronto) usa a caixa do objeto, e a malha entra mesmo assim.
+   * Posiciona o conjunto de partículas de um objeto e liga a frente de construção da malha. A faixa de altura (y de mundo)
+   * vem da caixa local das amostras; sem amostras ainda (objeto não pronto) usa a caixa do objeto, e a malha entra mesmo
+   * assim.
    */
-  private placeFormation(id: FormationId, matrix: THREE.Matrix4, radius: number, dz: ReturnType<typeof createDissolve>, front: number | null, o?: SolidLike) {
+  private placeObject(id: Exclude<ObjectId, 'logo'>, o: SolidLike, tl: { pForm: number; pFrag: number; front: number } | null, hover: number) {
     const box = this.fbox.get(id);
+    const matrix = o.group.matrixWorld;
     let y0 = Infinity, y1 = -Infinity;
-    const c = new THREE.Vector3();
     if (box) {
       for (let k = 0; k < 8; k++) {
         this.tmpV.set(k & 1 ? box.max.x : box.min.x, k & 2 ? box.max.y : box.min.y, k & 4 ? box.max.z : box.min.z).applyMatrix4(matrix);
         y0 = Math.min(y0, this.tmpV.y);
         y1 = Math.max(y1, this.tmpV.y);
       }
-      box.getCenter(c).applyMatrix4(matrix);
-    } else if (o) {
+    } else {
       for (let k = 0; k < 8; k++) {
         this.tmpV.set(o.hull[k * 3], o.hull[k * 3 + 1], o.hull[k * 3 + 2]).applyMatrix4(o.pivot.matrixWorld);
         y0 = Math.min(y0, this.tmpV.y);
         y1 = Math.max(y1, this.tmpV.y);
       }
-      c.copy(o.pivot.position);
-    } else return;
-    if (front !== null) setBuildFront(dz, front, y0, y1);
-    else dz.uDzMode.value = 0;
-    this.matter.setPlacement(id, { matrix, radius, center: c, y0, y1, seed: dz.uDzSeed.value, noiseK: dz.uDzNoiseK.value });
+    }
+    const front = tl ? tl.front : FRONT_FULL;
+    setBuildFront(o.dz, front, y0, y1);
+    if (!tl) { this.matter.setObject(id, null); return; }
+    const sc = this.fitScale.get(id) ?? 1;
+    this.matter.setObject(id, {
+      matrix, radius: o.radius, radiusWorld: o.radius * sc, y0, y1,
+      seed: o.dz.uDzSeed.value, noiseK: o.dz.uDzNoiseK.value,
+      pForm: tl.pForm, pFrag: tl.pFrag, front, hover,
+    });
   }
 
   /* ------------------------------------------------------------------------------ acabamento */
@@ -910,6 +1005,8 @@ export class Experience {
     if (e.pointerType === 'touch') return;
     this.ptr.x = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
     this.ptr.y = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
+    this.ptr.px = e.clientX;
+    this.ptr.py = e.clientY;
     this.ptr.inside = true;
     this.ptr.moved = true;
   };
@@ -923,12 +1020,14 @@ export class Experience {
     if (e.pointerType !== 'touch' || this.opts.reducedMotion) return;
     this.ptr.tapX = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
     this.ptr.tapY = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
+    this.ptr.tapPx = e.clientX;
+    this.ptr.tapPy = e.clientY;
     this.ptr.tap = true;
     this.dirty = true;
   };
 
   private interacting() {
-    return this.ptr.inside || this.hv.lin > 0 || this.hv.pulse >= 0 || Math.abs(this.follow.yaw) + Math.abs(this.follow.pitch) > 1e-4;
+    return this.ptr.inside || this.hv.lin > 0 || this.hv.S > 0 || this.hv.pulse >= 0 || Math.abs(this.follow.yaw) + Math.abs(this.follow.pitch) > 1e-4;
   }
 
   /** Seguir o mouse: rotação e translação-alvo amortecidas (lambda 3,5/s), com limites rígidos. */
@@ -959,76 +1058,117 @@ export class Experience {
     }
   }
 
-  private hitMeshesOf(o: SolidLike): THREE.Object3D[] {
-    if (o.hitMeshes?.length) return o.hitMeshes;
-    const out: THREE.Object3D[] = [];
-    o.group.traverse((c) => { if ((c as THREE.Mesh).isMesh) out.push(c); });
-    return out;
+  /** Alvos do raycast de entrada: os proxies simplificados e todas as submalhas do grupo (menos a sombra de contato). */
+  private hitList(id: string, o: SolidLike): THREE.Object3D[] {
+    let list = this.hitCache.get(id);
+    if (!list) {
+      list = [...(o.hitMeshes ?? [])];
+      o.group.traverse((c) => {
+        const m = c as THREE.Mesh;
+        if (m.isMesh && !c.userData.proxy && c.name !== 'contact-shadow') list!.push(c);
+      });
+      this.hitCache.set(id, list);
+    }
+    return list;
   }
 
-  private raycastLocal(o: SolidLike, nx: number, ny: number): THREE.Vector3 | null {
+  private rayHits(o: SolidLike, id: string, nx: number, ny: number): boolean {
     this.ray.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
-    const hit = this.ray.intersectObjects(this.hitMeshesOf(o), false)[0];
-    return hit ? o.group.worldToLocal(hit.point.clone()) : null;
+    return this.ray.intersectObjects(this.hitList(id, o), false).length > 0;
+  }
+
+  /** Elipse projetada do casco do objeto (px de viewport), com a folga da histerese (PLAN-v6 §5). */
+  private hullEllipse(o: SolidLike) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let k = 0; k < 8; k++) {
+      this.tmpV.set(o.hull[k * 3], o.hull[k * 3 + 1], o.hull[k * 3 + 2]).applyMatrix4(o.pivot.matrixWorld);
+      const q = projectPx({ x: this.tmpV.x, y: this.tmpV.y, z: this.tmpV.z }, this.viewport, CAM);
+      x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y);
+    }
+    return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rx: ((x1 - x0) / 2) * HOVER.ellipse * HOVER.hysteresis, ry: ((y1 - y0) / 2) * HOVER.ellipse * HOVER.hysteresis };
   }
 
   /**
-   * Hover como expansão (PLAN-v5 §5): raycast (≤ 1 por frame, só com o ponteiro movido) contra o objeto do platô
-   * ativo; a região (≈ 0,2 × raio) segue o ponto por amortecimento; a malha NÃO é descartada (só recua até 15% de
-   * luminância) e as partículas das amostras ali nascem na superfície e se expandem pela normal. Retorno ≈ 0,9 s.
-   * Toque: pulso (0,25 s sobe, 0,4 s segura, 1,2 s volta).
+   * Hover como fragmentação do objeto inteiro (PLAN-v6 §5), parte 1 (antes do posicionamento): avança S. Sobe em 0,55 s
+   * (easeOutCubic) e desce em 0,9 s (easeInOutCubic); se o objeto deixa de estar inteiro (começou a sair), recolhe em
+   * 0,25 s. Toque: pulso (0,35 s sobe, 0,5 s segura, 1,2 s desce). Sem movimento reduzido.
    */
-  private updateHover(dt: number, s: number) {
+  private updateHoverState(dt: number, inIntro: boolean) {
     const hv = this.hv;
     const reduced = this.opts.reducedMotion;
-    const n = Math.round(s);
-    const idle = !reduced && Math.abs(s - n) < 0.012 && this.stateTarget === s;
-    let id: Exclude<ObjectId, 'logo'> | null = null;
-    if (idle) for (const [k, v] of Object.entries(HOME)) if (v === n) id = k as Exclude<ObjectId, 'logo'>;
-    if (hv.id !== id) {
-      // troca de objeto ou início de transição: nada fica para trás
-      if (hv.id) { const old = this.solids.get(hv.id); if (old) old.dz.uDzHover.value.w = 0; }
-      hv.id = id;
-      hv.lin = 0;
-      hv.pulse = -1;
-      hv.has = false;
-      hv.want = false;
+    const tl = hv.id ? this.tl.get(hv.id) : undefined;
+    const formed = !inIntro && !reduced && !!tl && tl.pForm >= 0.999 && tl.pFrag <= 0.001;
+    if (!formed) hv.want = false;
+    // fase do ponteiro
+    if (hv.want !== hv.rising) {
+      // inverte a direção sem salto: remapeia o tempo linear para que ease(lin) continue em S
+      hv.rising = hv.want;
+      hv.lin = invertEase(hv.rising ? easeOutCubic : easeInOutCubic, hv.S);
     }
-    const o = id ? this.solids.get(id) : undefined;
-    if (!o || !id) { this.matter.setHover(null); return; }
-
-    if (this.fine && this.ptr.moved) {
-      this.ptr.moved = false;
-      const p = this.ptr.inside ? this.raycastLocal(o, this.ptr.x, this.ptr.y) : null;
-      hv.want = !!p;
-      if (p) {
-        hv.target.copy(p);
-        if (hv.lin <= 0 || !hv.has) hv.c.copy(p);
-        hv.has = true;
-      }
-    } else if (this.fine && !this.ptr.inside) hv.want = false;
-    if (this.ptr.tap) {
-      this.ptr.tap = false;
-      const p = this.raycastLocal(o, this.ptr.tapX, this.ptr.tapY);
-      if (p) { hv.pulse = 0; hv.c.copy(p); hv.target.copy(p); hv.has = true; }
-    }
-
-    hv.lin = THREE.MathUtils.clamp(hv.lin + dt * (hv.want ? 1 / 0.35 : -1 / 0.9), 0, 1);
-    hv.c.lerp(hv.target, 1 - Math.exp(-dt * 9));
-    let pulse = 0;
+    const dur = hv.rising ? HOVER.up : formed ? HOVER.down : HOVER.fast;
+    hv.lin = THREE.MathUtils.clamp(hv.lin + (hv.rising ? dt / dur : -dt / dur), 0, 1);
+    const sPtr = hv.rising ? easeOutCubic(hv.lin) : easeInOutCubic(hv.lin);
+    let sPulse = 0;
     if (hv.pulse >= 0) {
       hv.pulse += dt;
       const t = hv.pulse;
-      pulse = t < 0.25 ? smoothstep(0, 0.25, t) : t < 0.65 ? 1 : 1 - smoothstep(0, 1.2, t - 0.65);
-      if (t > 1.85) hv.pulse = -1;
+      const [u, h, d] = HOVER.pulse;
+      sPulse = t < u ? easeOutCubic(t / u) : t < u + h ? 1 : 1 - easeInOutCubic(Math.min(1, (t - u - h) / d));
+      if (!formed || t > u + h + d) hv.pulse = -1;
     }
-    const S = Math.max(smoothstep(0, 1, hv.lin), pulse);
-    const R = 0.2 * o.radius;
-    o.dz.uDzHover.value.set(hv.c.x, hv.c.y, hv.c.z, S);
-    o.dz.uDzHoverR.value = R;
-    // expansão (PLAN-v5 §5): amplitude ≈ 0,35 R_objeto × força × perfil gaussiano; a malha só recua em luminância
-    this.matter.setHover({ formation: id, center: hv.c, radius: R, strength: S, amp: 0.35 * o.radius });
-    if (S > 0 || hv.lin > 0) this.dirty = true;
+    hv.S = Math.max(sPtr, sPulse);
+    if (hv.S < 0.001) hv.S = 0;
+    if (hv.S === 0 && hv.pulse < 0 && !hv.want) { hv.id = null; hv.lin = 0; }
+    if (hv.S > 0) this.dirty = true;
+  }
+
+  /**
+   * Parte 2 (depois das matrizes): escolhe o objeto sob o ponteiro e mantém o hover pela elipse projetada do casco. Ativo
+   * sempre que o objeto estiver inteiro (pForm = 1, pFrag = 0), não só num platô exato. Um raycast por quadro, só com o
+   * ponteiro movido ou a página rolando.
+   */
+  private updateHoverPick(_s: number) {
+    const hv = this.hv;
+    if (this.opts.reducedMotion) { hv.want = false; this.ptr.tap = false; return; }
+    const formedIds: Exclude<ObjectId, 'logo'>[] = [];
+    for (const [id, o] of this.solids) {
+      const tl = this.tl.get(id);
+      if (tl && o.pivot.visible && tl.pForm >= 0.999 && tl.pFrag <= 0.001) formedIds.push(id);
+    }
+    if (this.fine) {
+      if (!this.ptr.inside) hv.want = false;
+      else if (hv.id && hv.want) {
+        // histerese: continua enquanto o ponteiro estiver na elipse do casco (+ folga), mesmo sem malha para acertar
+        const e = this.hullEllipse(this.solids.get(hv.id)!);
+        const dx = (this.ptr.px - e.cx) / Math.max(1, e.rx), dy = (this.ptr.py - e.cy) / Math.max(1, e.ry);
+        if (dx * dx + dy * dy > 1) hv.want = false;
+      } else {
+        const sy = window.scrollY;
+        if (this.ptr.moved || sy !== hv.scrollY) {
+          this.ptr.moved = false;
+          hv.scrollY = sy;
+          for (const id of formedIds) {
+            if (this.rayHits(this.solids.get(id)!, id, this.ptr.x, this.ptr.y)) {
+              if (hv.id !== id) { hv.id = id; hv.lin = 0; hv.S = 0; hv.rising = true; }
+              hv.want = true;
+              this.dirty = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (this.ptr.tap) {
+      this.ptr.tap = false;
+      for (const id of formedIds) {
+        if (this.rayHits(this.solids.get(id)!, id, this.ptr.tapX, this.ptr.tapY)) {
+          if (hv.id !== id) { hv.id = id; hv.lin = 0; hv.S = 0; hv.rising = false; hv.want = false; }
+          hv.pulse = 0;
+          this.dirty = true;
+          break;
+        }
+      }
+    }
   }
 
   private updateClosingReveal(on: boolean) {
@@ -1137,13 +1277,30 @@ export class Experience {
         self.renderer.render(self.scene, self.camera);
       },
       freezeTime(on) { self.timeFrozen = on; },
-      matterVisible(st) { return self.matter.visibleCount(st); },
+      matterVisible() { return self.matter.active; },
       matterInfo() {
         return {
-          particles: self.matter.count, mainVisible: self.matter.points.visible, hoverVisible: self.matter.hoverPoints.visible,
-          introParticles: self.introMatter?.count ?? 0, calls: self.renderer.info.render.calls,
+          particles: self.matter.count, mainVisible: self.matter.group.visible, hoverVisible: self.hv.S > 0.002,
+          introParticles: self.introMatter?.count ?? 0, calls: self.renderer.info.render.calls, active: self.matter.activeIds(),
         };
       },
+      timelines() {
+        const out: ReturnType<DebugApi['timelines']> = {};
+        for (const [id, t] of self.tl) out[id] = { pForm: t.pForm, pFrag: t.pFrag, front: t.front, hover: id === self.hv.id ? self.hv.S : 0, stageTop: t.stageTop, titleTop: t.titleTop, stageCy: t.stageTop + t.stageH / 2, stageH: t.stageH, sectionBottom: t.sectionBottom };
+        return out;
+      },
+      logoInfo() { return { lin: self.logoLin, vol: self.logoVol, visible: self.logoShown }; },
+      pointer(x, y, inside) {
+        self.ptr.x = (x / Math.max(1, window.innerWidth)) * 2 - 1;
+        self.ptr.y = -((y / Math.max(1, window.innerHeight)) * 2 - 1);
+        self.ptr.px = x; self.ptr.py = y; self.ptr.inside = inside; self.ptr.moved = inside; self.dirty = true;
+      },
+      tap(x, y) {
+        self.ptr.tapX = (x / Math.max(1, window.innerWidth)) * 2 - 1;
+        self.ptr.tapY = -((y / Math.max(1, window.innerHeight)) * 2 - 1);
+        self.ptr.tapPx = x; self.ptr.tapPy = y; self.ptr.tap = true; self.dirty = true;
+      },
+      hoverInfo() { return { id: self.hv.id, S: self.hv.S, want: self.hv.want }; },
       introRestart() {
         self.startIntro();
         self.paused = false;
