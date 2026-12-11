@@ -23,6 +23,7 @@ import {
   createLogoUniforms, LOGO_K, LOGO_W, SYM_CX, SYM_CY,
 } from './logo3d';
 import { buildSolid, QUALITY, type SolidObject } from './objects';
+import { CONTACT_OPACITY } from './materials';
 import {
   dustAlpha, dustPair, FRONT_FULL, logoPath, logoProgress, logoScrollProgress, logoVolume,
   objectTimeline, smoothstep, stepSpring, timelineFor,
@@ -46,11 +47,25 @@ export interface ExperienceOptions {
   skipIntro?: boolean;
 }
 
+/**
+ * `dpr` = teto de resolução do canvas; `budget` = pixels físicos (largura × altura × dpr²) que o canvas pode ter. O custo de
+ * preenchimento dos sólidos (PBR + ambiente + mapas + sombra) é proporcional a esse número (PERF-v7: DPR 2 → 1 = −62 % de GPU).
+ * `msaa` só vale com dpr ≤ MSAA_MAX_DPR: acima disso o serrilhado é menor que o pixel de tela e o MSAA custa banda e memória à toa.
+ */
 const TIERS = {
-  high: { dust: DUST_COUNT.high, dpr: 2, shadow: 1024, msaa: true, bevel: 3, tol: 0.05 },
-  mobile: { dust: DUST_COUNT.mobile, dpr: 2, shadow: 512, msaa: true, bevel: 2, tol: 0.12 },
-  low: { dust: DUST_COUNT.low, dpr: 1.25, shadow: 0, msaa: false, bevel: 2, tol: 0.2 },
+  high: { dust: DUST_COUNT.high, dpr: 1.5, budget: 3.2e6, shadow: 1024, msaa: true, bevel: 3, tol: 0.05 },
+  mobile: { dust: DUST_COUNT.mobile, dpr: 2, budget: 1.6e6, shadow: 512, msaa: true, bevel: 2, tol: 0.12 },
+  low: { dust: DUST_COUNT.low, dpr: 1.25, budget: 1.0e6, shadow: 0, msaa: false, bevel: 2, tol: 0.2 },
 } as const;
+const MSAA_MAX_DPR = 1.25;
+/** Intervalo entre quadros quando só a rotação ociosa muda (30 quadros/s). */
+const IDLE_FRAME_MS = 1000 / 30;
+/** Degraus de resolução do monitor adaptativo (poucos, para o drawing buffer ser realocado raramente). */
+const DPR_STEPS = [2, 1.5, 1.25, 1];
+/** Teto de DPR de um tier para um viewport: dpr do aparelho, teto do tier e orçamento de pixels (nunca abaixo de 1). */
+function dprCapFor(tier: (typeof TIERS)[Tier], w: number, h: number) {
+  return Math.max(1, Math.min(window.devicePixelRatio || 1, tier.dpr, Math.sqrt(tier.budget / Math.max(1, w * h))));
+}
 
 const CAM: CamParams = { fov: 35, z: 10 };
 /** Estado-casa de cada objeto sólido (para a dissolução). */
@@ -144,6 +159,10 @@ export class Experience {
     uFillColor: { value: new THREE.Color() },
   };
   private cloudM = new THREE.Matrix4();
+  private cloudP = new THREE.Vector3();
+  private cloudQ = new THREE.Quaternion();
+  private cloudS = new THREE.Vector3();
+  private focusC = new THREE.Vector3();
   /** caixa local das amostras de cada formação (altura da frente de construção) */
   private fbox = new Map<FormationId, THREE.Box3>();
   private tmpV = new THREE.Vector3();
@@ -187,7 +206,12 @@ export class Experience {
   private lockMode: 'webgl' | 'dom' | null = null;
   private closingRevealed = false;
   private stageCache = new Map<number, Element | null>();
-  private dirty = true;
+  /** precisa de mais um desenho mesmo com a cena assentada (FAQ / logo em DOM); ver `wake` */
+  private _dirty = true;
+  private get dirty() { return this._dirty; }
+  private set dirty(v: boolean) { this._dirty = v; if (v) this.wake = 0.4; }
+  /** segundos restantes em ritmo cheio depois de um evento (rolagem, ponteiro, tema, resize, carga) */
+  private wake = 0.4;
   private paused = false;
   private timeFrozen = false;
 
@@ -195,11 +219,17 @@ export class Experience {
   private raf = 0;
   private last = 0;
   private running = false;
-  private dprCap: number;
+  private dprCap = 1;
   private dpr: number;
-  private frames: number[] = [];
-  private frameTime = 0;
-  private fastWindows = 0;
+  private lastY = -1;
+  /** segundos desde a última mudança de scrollY (rolagem recente = quadros cheios) */
+  private moving = 0;
+  private lastAdv = 0;
+  private ft = new Float32Array(30);
+  private fti = 0;
+  private lastRaf = 0;
+  private cooldown = 0;
+  private goodRun = 0;
   private grace = 1.5;
   private lastFrameMs = 16;
   private disposed = false;
@@ -230,14 +260,15 @@ export class Experience {
   constructor(private canvas: HTMLCanvasElement, private opts: ExperienceOptions) {
     performance.mark('scene-start');
     this.tier = TIERS[opts.tier];
+    this.dprCap = dprCapFor(this.tier, canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: this.tier.msaa,
+      // o MSAA é atributo do contexto: decidido na criação, pelo teto de DPR (retina limitado a 1,5 dispensa)
+      antialias: this.tier.msaa && this.dprCap <= MSAA_MAX_DPR + 1e-6,
       alpha: true,
       premultipliedAlpha: true,
       powerPreference: 'high-performance',
     });
-    this.dprCap = Math.min(window.devicePixelRatio || 1, this.tier.dpr);
     this.dpr = this.dprCap;
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -364,6 +395,7 @@ export class Experience {
       add(id, `${id}:rank`, critical, () => {
         const set = this.sets.get(id)!;
         applyRankVolume(this.solids.get(id)!.dz, buildRankVolume(set), set.radius);
+        if (!critical) this.warmTextures(this.solids.get(id)!);
         this.sets.delete(id);
         this.sampleArgs.delete(id);
       });
@@ -422,6 +454,22 @@ export class Experience {
     const p = this.renderer.compileAsync(this.scene, this.camera).then(() => {}, () => {});
     for (const [o, v] of saved) o.visible = v;
     return p;
+  }
+
+  /**
+   * Sobe as texturas do objeto (mapas dos materiais e o volume de rank da dissolução) para a GPU em tempo ocioso, em vez de no
+   * primeiro quadro em que ele aparece (PERF-v7 E7: o upload de ~20 texturas por objeto era parte do engasgo de primeiro uso).
+   */
+  private warmTextures(o: SolidLike) {
+    const seen = new Set<THREE.Texture>();
+    o.pivot.traverse((n) => {
+      const mat = (n as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      for (const m of Array.isArray(mat) ? mat : mat ? [mat] : []) {
+        for (const v of Object.values(m)) if (v && (v as THREE.Texture).isTexture) seen.add(v as THREE.Texture);
+      }
+    });
+    seen.add(o.dz.uDzRank.value);
+    for (const t of seen) { try { this.renderer.initTexture(t); } catch { /* o primeiro desenho sobe a textura */ } }
   }
 
   private compileObject(id: Exclude<ObjectId, 'logo'>): Promise<void> {
@@ -521,6 +569,7 @@ export class Experience {
   setHighlight(i: number) {
     this.highlight = i;
     this.solids.get('processo')?.setHighlight?.(i);
+    this.rig.markShadowDirty();
   }
 
   /** Relê as variáveis CSS --c-base e --scene-* do tema ativo. Sem parâmetros (contrato do PLAN-v3 §6). */
@@ -545,7 +594,7 @@ export class Experience {
   start() {
     if (this.running) return;
     this.running = true;
-    this.last = performance.now();
+    this.last = this.lastAdv = performance.now();
     this.raf = requestAnimationFrame(this.tick);
   }
 
@@ -564,7 +613,8 @@ export class Experience {
   private onVisibility = () => {
     if (document.hidden) this.stop();
     else if (!this.disposed) {
-      this.last = performance.now();
+      this.last = this.lastAdv = performance.now();
+      this.wake = 0.4;
       this.start();
     }
   };
@@ -573,6 +623,12 @@ export class Experience {
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
     this.viewport = { w, h };
+    // o orçamento de pixels depende do tamanho do viewport: janela maior pode exigir DPR menor (nunca sobe sozinho aqui)
+    const cap = dprCapFor(this.tier, w, h);
+    if (Math.abs(cap - this.dprCap) > 1e-3) {
+      this.dprCap = cap;
+      if (this.dpr > cap) { this.dpr = cap; this.renderer.setPixelRatio(cap); }
+    }
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -592,10 +648,22 @@ export class Experience {
     return el;
   }
 
+  /**
+   * Retângulos do quadro (PERF-v7 E2): cada elemento é medido no máximo uma vez por quadro (antes eram ~29 leituras:
+   * neededObjects, updateTimelines, pose e flatFit repetiam o mesmo palco). O cache é limpo no início de `advance`, antes
+   * de qualquer escrita no DOM do quadro, então todas as leituras do quadro veem o mesmo layout.
+   */
+  private rects = new Map<Element, DOMRect>();
+  private rectOf(el: Element): DOMRect {
+    let r = this.rects.get(el);
+    if (!r) { r = el.getBoundingClientRect(); this.rects.set(el, r); }
+    return r;
+  }
+
   private stageRect(n: number): Rect | null {
     const el = this.stageEl(n);
     if (!el) return null;
-    const r = el.getBoundingClientRect();
+    const r = this.rectOf(el);
     const rect = { x: r.left, y: r.top, w: r.width, h: r.height };
     return validRect(rect) ? rect : null;
   }
@@ -611,44 +679,71 @@ export class Experience {
 
   private tick = (now: number) => {
     if (!this.running) return;
-    const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
+    const dtRaw = Math.max(0, (now - this.last) / 1000);
     this.last = now;
     if (!this.paused) {
-      const t0 = performance.now();
-      if (this.advance(dt)) {
-        this.renderer.render(this.scene, this.camera);
-        this.lastFrameMs = performance.now() - t0;
-        this.monitor(dt);
+      // Render sob demanda (PERF-v7): quadros cheios só com rolagem, interação, abertura ou evento recente. Parada, a cena só
+      // muda pela rotação ociosa lenta (≈ 0,3°/s): 30 quadros/s bastam (metade da GPU) e, com movimento reduzido, nada é desenhado.
+      const y = window.scrollY;
+      if (y !== this.lastY) { this.lastY = y; this.moving = 0.3; } else this.moving = Math.max(0, this.moving - dtRaw);
+      this.wake = Math.max(0, this.wake - dtRaw);
+      const full = this.needsFull();
+      if (full || (!this.opts.reducedMotion && now - this.lastAdv >= IDLE_FRAME_MS - 3)) {
+        const dt = Math.min(0.05, Math.max(0, (now - this.lastAdv) / 1000));
+        this.lastAdv = now;
+        const t0 = performance.now();
+        if (this.advance(full ? Math.min(0.05, dtRaw) : dt)) {
+          this.renderer.render(this.scene, this.camera);
+          this.lastFrameMs = performance.now() - t0;
+          this.monitor(now, full);
+        }
       }
     }
     this.raf = requestAnimationFrame(this.tick);
   };
 
+  /** Alguma coisa muda mais rápido que a rotação ociosa? (rolagem, mola, abertura, hover, clique, cursor, evento recente) */
+  private needsFull() {
+    return this.moving > 0 || this.wake > 0 || !this.introDone || this.spring.x !== this.stateTarget || this.spring.v !== 0
+      || this.ptr.moved || this.hv.s > 0 || this.hv.want || this.clickReq !== null || this.anyClickBusy()
+      || Math.abs(this.follow.cx - (this.fine && this.ptr.inside ? THREE.MathUtils.clamp(this.ptr.x, -1, 1) : 0))
+        + Math.abs(this.follow.cy - (this.fine && this.ptr.inside ? THREE.MathUtils.clamp(this.ptr.y, -1, 1) : 0)) > 1e-3
+      || Math.abs(this.follow.yaw) + Math.abs(this.follow.pitch) > 1e-3;
+  }
+
   /**
-   * Qualidade adaptativa: mediana do tempo de frame por janela de ~1 s. Acima de 22 ms reduz o DPR em 0,25
-   * (mín. 1); abaixo de 14 ms por 3 janelas seguidas sobe 0,25 (até o teto do tier). Histerese entre as faixas.
+   * Qualidade adaptativa (PERF-v7): resolução em degraus [teto, 1,5, 1,25, 1] decidida pelo tempo REAL entre quadros
+   * desenhados em ritmo cheio (rAF, não o dt limitado a 50 ms), numa janela deslizante de 30 quadros avaliada a cada 10.
+   * Desce um degrau com p75 > 22 ms; sobe um degrau só depois de 12 avaliações limpas seguidas (≈ 4 s) e com folga
+   * (mediana < 13 ms, p75 < 15 ms). Depois de cada troca esperam-se 3 (descida) ou 6 (subida) avaliações: cada
+   * setPixelRatio realoca o drawing buffer e já é um engasgo. Quadros ociosos, pausas e janela oculta não contam.
    */
-  private monitor(dt: number) {
-    if (this.grace > 0) {
-      this.grace -= dt;
-      return;
-    }
-    this.frames.push(dt);
-    this.frameTime += dt;
-    if (this.frameTime < 1) return;
-    const sorted = [...this.frames].sort((a, b) => a - b);
-    const med = sorted[Math.floor(sorted.length / 2)];
-    this.frames = [];
-    this.frameTime = 0;
-    if (med > 0.022 && this.dpr > 1) {
-      this.setDpr(Math.max(1, this.dpr - 0.25));
-      this.fastWindows = 0;
-    } else if (med < 0.014) {
-      if (++this.fastWindows >= 3 && this.dpr < this.dprCap) {
-        this.setDpr(Math.min(this.dprCap, this.dpr + 0.25));
-        this.fastWindows = 0;
+  private monitor(now: number, active: boolean) {
+    const d = now - this.lastRaf;
+    this.lastRaf = now;
+    if (!active || d > 250 || document.hidden) { this.fti = 0; return; }
+    if (this.grace > 0) { this.grace -= d / 1000; return; }
+    this.ft[this.fti % 30] = d;
+    this.fti++;
+    if (this.fti < 30 || this.fti % 10) return;
+    const sorted = Array.from(this.ft).sort((a, b) => a - b);
+    const med = sorted[15], p75 = sorted[22];
+    if (this.cooldown > 0) { this.cooldown--; return; }
+    const levels = [this.dprCap, ...DPR_STEPS.filter((v) => v < this.dprCap - 1e-3)];
+    const i = Math.max(0, levels.findIndex((v) => v <= this.dpr + 1e-3));
+    if (p75 > 22 && i < levels.length - 1) {
+      this.setDpr(levels[i + 1]);
+      this.cooldown = 3;
+      this.goodRun = 0;
+      this.fti = 0;
+    } else if (med < 13 && p75 < 15) {
+      if (++this.goodRun >= 12 && i > 0) {
+        this.setDpr(levels[i - 1]);
+        this.cooldown = 6;
+        this.goodRun = 0;
+        this.fti = 0;
       }
-    } else this.fastWindows = 0;
+    } else this.goodRun = 0;
   }
 
   private setDpr(v: number) {
@@ -663,6 +758,7 @@ export class Experience {
    */
   private advance(dt: number): boolean {
     const reduced = this.opts.reducedMotion;
+    this.rects.clear();
     this.time += reduced || this.timeFrozen ? 0 : dt;
     if (!reduced) stepSpring(this.spring, this.stateTarget, dt);
     const s = this.state;
@@ -686,7 +782,7 @@ export class Experience {
     if (settled && (faq || logoDom) && !this.dirty) return false;
 
     this.pose(s, needed, dt);
-    this.dirty = settled ? false : true;
+    this._dirty = settled ? false : true;
     return true;
   }
 
@@ -702,7 +798,7 @@ export class Experience {
       for (const id of Object.keys(HOME) as (keyof typeof HOME)[]) {
         const el = this.stageEl(HOME[id]);
         if (!el) continue;
-        const r = el.getBoundingClientRect();
+        const r = this.rectOf(el);
         if (r.top < vh * 2.2 && r.bottom > -vh) {
           solids.add(id);
           if (!this.pre.isReady(id)) this.pre.ensure(id);
@@ -752,13 +848,13 @@ export class Experience {
       let out = { pForm: 0, pFrag: 0, read: t.read };
       let sr = { top: vh * 3, height: 0 }, tr = { top: vh * 3 }, br = { bottom: vh * 4 };
       if (stage && sec && title) {
-        sr = stage.getBoundingClientRect();
-        tr = title.getBoundingClientRect();
+        sr = this.rectOf(stage);
+        tr = this.rectOf(title);
         // O título tem transição .reveal (translateY) disparada por IntersectionObserver: o retângulo medido depende do
         // relógio da transição, não do scroll. Mede a posição de layout (sem a translação) para a linha do tempo ser função só do scroll.
         const ty = this.translateY(title);
         if (ty !== 0) tr = { top: tr.top - ty };
-        br = sec.getBoundingClientRect();
+        br = this.rectOf(sec);
         if (sr.height > 0) out = objectTimeline({ vh, stageTop: sr.top, stageH: sr.height, titleTop: tr.top, sectionBottom: br.bottom, pinned: id === 'processo' }, t);
       }
       this.tl.set(id, { ...out, front: 0, stageTop: sr.top, stageH: sr.height, titleTop: tr.top, sectionBottom: br.bottom });
@@ -799,7 +895,7 @@ export class Experience {
     let k: number;
     const owner = el instanceof SVGSVGElement ? el : el?.ownerSVGElement ?? null;
     if (el && owner && typeof el.getBBox === 'function') {
-      const r = owner.getBoundingClientRect();
+      const r = this.rectOf(owner);
       const dpr = window.devicePixelRatio || 1;
       // o Chrome alinha só o deslocamento do <svg> à grade física; o tamanho (e a escala do viewBox) fica fracionário
       const sx = Math.round(r.left * dpr) / dpr;
@@ -855,7 +951,7 @@ export class Experience {
     const title1 = this.titleOf(1);
     const tline = timelineFor(window.innerWidth);
     // progresso linear da logo: rolagem 0 → título da seção 1 na linha de leitura (sem mola, sem atraso)
-    const lin = inIntro ? 0 : title1 ? logoScrollProgress(scrollY, title1.getBoundingClientRect().top, window.innerHeight, tline) : THREE.MathUtils.clamp(s, 0, 1);
+    const lin = inIntro ? 0 : title1 ? logoScrollProgress(scrollY, this.rectOf(title1).top, window.innerHeight, tline) : THREE.MathUtils.clamp(s, 0, 1);
     const closing = !inIntro && s > 5;
     const vol = inIntro || closing ? 0 : logoVolume(lin);
     const lp = inIntro ? 0 : logoProgress(lin);
@@ -916,6 +1012,7 @@ export class Experience {
     // --- objetos sólidos: todos os que a página pode precisar em breve são posicionados (as partículas voam até eles);
     // a malha só é desenhada quando a aparência do objeto (frente/casca) ou uma interação a pede
     let focus: { c: THREE.Vector3; r: number; drama: number; w: number; volume: number } | null = null;
+    let shadowSig = 0;
     this.anyObject = false;
     this.needNow.clear();
     this.updateInteraction(dt, inIntro);
@@ -931,7 +1028,12 @@ export class Experience {
       const drawn = posed && (front > 0.002 || shell > 0.004 || clk > 0 || hov > 0);
       o.pivot.visible = drawn;
       if (!posed) { o.dz.uDzHG.value = 0; o.dz.uDzShell.value = 0; o.dz.uDzHover.value.w = 0; continue; }
-      if (drawn) { this.anyObject = true; this.needNow.add(id); }
+      if (drawn) {
+        this.anyObject = true;
+        this.needNow.add(id);
+        // assinatura do que muda a forma projetada sem mexer na luz (frente, casca, clique, hover): ver LightRig.setShadowContent
+        shadowSig += front + 1.3 * clk + 1.7 * shell + 2.3 * hov + (hov > 0 ? this.hv.cur.x + 1.1 * this.hv.cur.y + 0.7 * this.hv.cur.z : 0);
+      }
       o.dz.uDissolve.value = 1 - front / FRONT_FULL;
       o.dz.uDzHG.value = clk;
       o.dz.uDzShell.value = shell;
@@ -961,17 +1063,21 @@ export class Experience {
       const weight = smoothstep(0.3, 0.9, front / FRONT_FULL) * (lk && lk.leaving ? 1 - lk.mOut : 1);
       const fy = Math.abs(tl!.stageTop + tl!.stageH / 2 - window.innerHeight * 0.5);
       const score = weight * 10 - fy / window.innerHeight;
-      if (weight > 0.05 && (!focus || score > focus.w)) focus = { c: o.pivot.position.clone(), r: o.radius * fit.scale, drama: 0.35 * (lk ? 0.4 + 0.6 * lk.finish : 1), w: score, volume: lk ? lk.volume : 1 };
+      if (weight > 0.05 && (!focus || score > focus.w)) focus = { c: this.focusC.copy(o.pivot.position), r: o.radius * fit.scale, drama: 0.35 * (lk ? 0.4 + 0.6 * lk.finish : 1), w: score, volume: lk ? lk.volume : 1 };
     }
     if (!focus || (this.logoMesh.visible && !this.anyObject)) {
       // a luz dramática também cresce com p (a logo plana não é iluminada)
-      focus = { c: this.logoPivot.position.clone(), r: LOGO_W * 0.6 * scale, drama: 0.35 + 0.65 * vol, w: 0, volume: 1 };
+      focus = { c: this.focusC.copy(this.logoPivot.position), r: LOGO_W * 0.6 * scale, drama: 0.35 + 0.65 * vol, w: 0, volume: 1 };
     }
     this.rig.key.shadow.intensity = focus.volume;
 
     // --- luzes: a key acompanha a rotação da logo (±8°) e deriva devagar
     const drift = reduced ? 0 : Math.sin(this.time * 0.25) * 0.05;
-    this.rig.aim(focus.c, focus.r, THREE.MathUtils.clamp(ry * 0.3, -0.14, 0.14) + drift, focus.drama);
+    // o tempo entra na assinatura: com a rotação ociosa ativa a forma muda a cada quadro (política de reaproveitamento); com o
+    // relógio parado (testes, movimento reduzido) o mapa assentado é redesenhado uma vez, exato, em qualquer caminho de rolagem
+    shadowSig += this.time + fw.cx * 3 + fw.cy * 5 + vol * 2 + lin * 0.5 + (inIntro ? t : 0);
+    this.rig.setShadowContent(shadowSig);
+    this.rig.aim(focus.c, focus.r, THREE.MathUtils.clamp(ry * 0.3, -0.14, 0.14) + drift, focus.drama, drift);
     this.ribbonShared.uKeyDir.value.copy(this.rig.key.position).sub(this.rig.key.target.position).normalize().transformDirection(this.camera.matrixWorldInverse);
 
     // --- matrizes e matéria
@@ -981,7 +1087,7 @@ export class Experience {
     this.dust.setMatrix('vortex', this.logoPivot.matrixWorld);
     for (const [id, o] of this.solids) this.dust.setMatrix(id, o.group.matrixWorld);
     const visH = 2 * CAM.z * Math.tan((CAM.fov * Math.PI) / 360);
-    this.cloudM.compose(new THREE.Vector3(0, 0, -1), new THREE.Quaternion(), new THREE.Vector3(visH * (vp.w / vp.h) * 1.15, visH * 1.1, 4));
+    this.cloudM.compose(this.cloudP.set(0, 0, -1), this.cloudQ, this.cloudS.set(visH * (vp.w / vp.h) * 1.15, visH * 1.1, 4));
     this.dust.setMatrix('cloud', this.cloudM);
 
     // frente de construção (mesma altura de mundo para a malha e para as partículas) e matéria por objeto
@@ -1053,18 +1159,27 @@ export class Experience {
    * (sombra de contato; a sombra projetada vem de `rig.key.shadow.intensity`) consolidando um pouco antes.
    */
   private applyFinish(o: SolidLike, finish: number, volume: number) {
-    o.group.traverse((c) => {
-      const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-      if (!m || !(m as THREE.MeshStandardMaterial).isMeshStandardMaterial) return;
-      if (c.name === 'contact-shadow') {
-        const base = (m.userData.opBase ??= m.opacity);
-        m.opacity = base * volume;
-        return;
-      }
-      const base = (m.userData.envBase ??= m.envMapIntensity);
-      m.envMapIntensity = base * (0.25 + 0.75 * finish);
-    });
+    // PERF-v7 E5: os materiais do objeto são coletados uma vez (antes: traverse a cada quadro) e só se escreve quando o valor muda
+    let c = this.finishCache.get(o);
+    if (!c) {
+      c = { env: [], contact: [], f: NaN, v: NaN };
+      o.group.traverse((n) => {
+        const m = (n as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+        if (!m || !m.isMeshStandardMaterial) return;
+        if (n.name === 'contact-shadow') c!.contact.push({ m, base: CONTACT_OPACITY });
+        else c!.env.push({ m, base: (m.userData.envBase ??= m.envMapIntensity) as number });
+      });
+      this.finishCache.set(o, c);
+    }
+    if (finish !== c.f) {
+      c.f = finish;
+      for (const e of c.env) e.m.envMapIntensity = e.base * (0.25 + 0.75 * finish);
+    }
+    // a opacidade da sombra de contato é reescrita por `o.update` a cada quadro: reaplicar sempre (sem percorrer o grafo)
+    c.v = volume;
+    for (const e of c.contact) e.m.opacity = e.base * volume;
   }
+  private finishCache = new Map<SolidLike, { env: { m: THREE.MeshStandardMaterial; base: number }[]; contact: { m: THREE.MeshStandardMaterial; base: number }[]; f: number; v: number }>();
 
   /* ------------------------------------------------------------------------------ interação */
 
@@ -1320,6 +1435,7 @@ export class Experience {
           }
           return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
         };
+        self.rects.clear();
         self.scene.updateMatrixWorld(true);
         if (self.logoMesh.visible) {
           const s = self.state;
@@ -1396,6 +1512,7 @@ export class Experience {
       },
       timelines() {
         const out: ReturnType<DebugApi['timelines']> = {};
+        self.rects.clear();
         self.updateTimelines();
         for (const [id, t] of self.tl) out[id] = { read: t.read, pForm: t.pForm, pFrag: t.pFrag, front: t.front, hover: id === self.hv.id ? hoverEase(self.hv.s) : 0, stageTop: t.stageTop, titleTop: t.titleTop, stageCy: t.stageTop + t.stageH / 2, stageH: t.stageH, sectionBottom: t.sectionBottom };
         return out;

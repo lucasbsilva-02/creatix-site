@@ -125,7 +125,10 @@ export class LightRig {
   shadowEvery = 2;
   private shadowDirty = true;
   private shadowTick = 0;
-  private lastAim = { c: new THREE.Vector3(1e9, 0, 0), r: 0, az: 0, drama: 0 };
+  private lastAim = { c: new THREE.Vector3(1e9, 0, 0), r: 0, az: 0, azs: 0, drama: 0 };
+  private contentSig = 0;
+  private contentMoving = false;
+  private settledDrawn = false;
   /** forma da luz no último redesenho do mapa (a comparação é com ele, não com o quadro anterior: sem deriva acumulada) */
   private drawn = { r: 0, az: 0, drama: 0 };
   private curC = new THREE.Vector3();
@@ -186,7 +189,7 @@ export class LightRig {
    * `az` desloca a key lateralmente (rad); a elevação é de ~38°. `drama` (0–1) fecha o cone da key:
    * 1 = poça de luz com queda forte (logo em volume), 0 = luz larga e uniforme (objetos sólidos).
    */
-  aim(c: THREE.Vector3, r: number, az: number, drama = 0.5) {
+  aim(c: THREE.Vector3, r: number, az: number, drama = 0.5, drift = 0) {
     const el = (38 * Math.PI) / 180;
     const a = -0.62 + az; // luz vinda de cima à esquerda, na frente
     this.keyDir.set(Math.sin(a) * Math.cos(el), Math.sin(el), Math.cos(a) * Math.cos(el));
@@ -212,7 +215,7 @@ export class LightRig {
     sh.updateProjectionMatrix();
     this.key.shadow.bias = -0.00025;
     this.key.shadow.normalBias = r * 0.008;
-    this.scheduleShadow(c, r, az, drama);
+    this.scheduleShadow(c, r, az, drama, drift);
   }
 
   /** O próximo desenho incluirá o mapa de sombra (chamar quando algo que projeta sombra mudou sem mudar a luz). */
@@ -220,9 +223,28 @@ export class LightRig {
     this.shadowDirty = true;
   }
 
-  private scheduleShadow(c: THREE.Vector3, r: number, az: number, drama: number) {
+  /**
+   * Assinatura do conteúdo que projeta sombra e não vem da luz (frente de construção, casca, clique, hover, acabamento).
+   * Quando ela muda a cena está em movimento: vale a política de reaproveitamento. Quando para, o mapa é redesenhado uma vez.
+   */
+  setShadowContent(sig: number) {
+    if (Math.abs(sig - this.contentSig) > 1e-5) this.contentMoving = true;
+    this.contentSig = sig;
+  }
+
+  private scheduleShadow(c: THREE.Vector3, r: number, az: number, drama: number, drift: number) {
     if (!this.key.castShadow) return;
     const a = this.lastAim;
+    // Determinismo (PERF-v7 pass 2): o reaproveitamento só vale ENQUANTO a cena se move. No primeiro quadro parado (luz e
+    // conteúdo iguais aos do quadro anterior, sem contar a deriva ociosa do azimute) o mapa é redesenhado uma vez com os
+    // parâmetros finais, então o quadro assentado em uma posição de rolagem é o mesmo qualquer que seja o caminho até ela.
+    const azs = az - drift;
+    const still = !this.contentMoving && Math.abs(r - a.r) <= 1e-6 * r && Math.abs(azs - a.azs) <= 1e-6 && Math.abs(drama - a.drama) <= 1e-6
+      && c.distanceToSquared(a.c) <= (1e-6 * r) ** 2;
+    this.contentMoving = false;
+    a.azs = azs;
+    const settleDraw = still && !this.settledDrawn;
+    this.settledDrawn = still;
     // tolerâncias: 1 % da escala, 0,25° de azimute, 0,03 de drama (a deriva lenta da luz fica abaixo disso por vários quadros)
     const d = this.drawn;
     const reshaped = Math.abs(r - d.r) > 0.01 * r || Math.abs(az - d.az) > 0.004 || Math.abs(drama - d.drama) > 0.03;
@@ -235,10 +257,10 @@ export class LightRig {
     w.calls++;
     if (reshaped) w.reshaped++;
     else if (jumped) w.jumped++;
-    else if (this.shadowDirty) w.dirty++;
+    else if (this.shadowDirty || settleDraw) w.dirty++;
     else if (!this.hasBase) w.base++;
-    else if (this.shadowTick === 0) w.tick++;
-    if (reshaped || jumped || this.shadowDirty || this.shadowTick === 0 || !this.hasBase) {
+    else if (this.shadowTick === 0 && !still) w.tick++;
+    if (reshaped || jumped || settleDraw || this.shadowDirty || (this.shadowTick === 0 && !still) || !this.hasBase) {
       this.key.shadow.needsUpdate = true;
       this.shadowDirty = false;
       this.shadowTick = 0;

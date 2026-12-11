@@ -220,7 +220,7 @@ vale −40 a −60 % nos quadros de objeto; render sob demanda corta o resto.
 
 ## 5. Experience.ts: mudanças a aplicar sobre a Trilha P
 
-Nada aqui foi aplicado (o arquivo está sendo reescrito pela Trilha P). Cada item cita o que foi medido, o trecho de
+Estado: aplicado na segunda passada (§8), com as adaptações ao código novo da Trilha P (E1, E2 parcial, E3, E4, E5, E6 parcial, E7 parcial; E8 não se aplica). O texto abaixo é a especificação original. Cada item cita o que foi medido, o trecho de
 `Experience.ts` de hoje e o código proposto. Ordem = prioridade (maior efeito medido primeiro).
 
 ### E1. Resolução adaptativa por orçamento de pixels, reativa e com histerese (maior efeito medido)
@@ -413,3 +413,77 @@ BASE=http://localhost:5301 node tests/perf/gpu-sections.mjs --configs base,nosha
 BASE=http://localhost:5301 node tests/perf/hitches.mjs [--mobile --cpu 4]
 BASE=http://localhost:5301 node tests/perf/shots.mjs --out <pasta> [--mobile]; python3 tests/perf/diff-shots.py <antes> <depois>
 ```
+
+
+## 8. Segunda passada: sobre 139f7f6 (Experience.ts, lighting.ts, objects.ts, materials.ts)
+
+Base: `139f7f6` (Trilha P: uma única `Points` persistente, hover/clique, timelines em DOM). Mesmas ferramentas, mesmas condições
+(build de desenvolvimento nos dois lados, SwiftShader, tier forçado como `high`/`mobile`). `matter.ts` não precisou mudar
+(a matéria já é 1 draw call).
+
+### 8.1 O que foi aplicado
+
+| Item | O que mudou |
+|---|---|
+| E1 orçamento de pixels | `TIERS.high.dpr` 2 → 1,5; `budget` por tier (3,2 Mpx high, 1,6 Mpx mobile, 1,0 Mpx low): `dprCap = min(dpr do aparelho, teto, sqrt(budget/(w·h)))`, recalculado no `resize`. MSAA só quando o teto é ≤ 1,25 (atributo do contexto, decidido na criação): retina e celular (DPR ≥ 1,5) ficam sem MSAA, tela 1× mantém. Monitor adaptativo novo: degraus [teto, 1,5, 1,25, 1], tempo real de rAF, janela de 30 quadros avaliada a cada 10 (desce com p75 > 22 ms; sobe só após 12 avaliações limpas), pausa de 3/6 avaliações depois de cada troca, ignora quadros ociosos |
+| E2 leituras de DOM | cache de `getBoundingClientRect` por quadro (limpo no início de `advance`): 31 → 22 leituras/quadro. Não cheguei a 9 porque título e seção de cada objeto não podem ser derivados do palco (o título do processo é sticky e o `translateY` do reveal varia no tempo) |
+| E3 render sob demanda | quadros cheios só com rolagem (últimos 0,3 s), abertura, mola, hover, clique, cursor, seguir o mouse ou evento recente (`wake` de 0,4 s em `dirty = true`); parada, a cena só desenha a 30 quadros/s (rotação ociosa) e com movimento reduzido não desenha. `dt` acumulado nos quadros pulados |
+| E4 sombra | `LightRig.setShadowContent(sig)` (assinatura de frente/casca/clique/hover/tempo/seguir) e `aim(..., drift)`: o reaproveitamento do mapa só vale com a cena em movimento; no primeiro quadro parado o mapa é redesenhado uma vez com os parâmetros finais. `markShadowDirty()` em `setHighlight` |
+| E5 acabamento | `applyFinish` sem `traverse`: materiais coletados uma vez, escrita só quando `finish` muda; a sombra de contato é reaplicada todo quadro (o `update` do objeto a reescreve) |
+| E6 | alocações por quadro removidas (`cloudM.compose`, `focus.c.clone()`) |
+| E7 | `warmTextures`: sobe os mapas e o volume de rank dos objetos tardios para a GPU no fim da tarefa `:rank` (ocioso), em vez de no primeiro quadro visível |
+| E8 | não se aplica: só resta 1 rAF próprio de `main.ts` (coalescido, só com rolagem) e o `tick` da cena; os "3 laços" medidos incluem o rAF do próprio harness |
+
+### 8.2 Causa do resíduo do retorno (revisit) em pForm 0,9: não era a sombra
+
+O diff de 0,3 % (desktop, ia) e 1,0 % (mobile, ia) de `tests/visual/revisit.mjs` não mudava com `shadowEvery = 1`, sem sombra
+(`castShadow = false`) nem sem matéria (`tests/perf/revisit-probe.mjs` com `PRE=`). Comparando todo o estado da cena e dos
+materiais do objeto nos dois caminhos (carga nova × descer e voltar), a única diferença era a **opacidade da sombra de
+contato**: `applyFinish` guardava `userData.opBase = m.opacity` na PRIMEIRA chamada, e nesse momento o `update` do objeto já
+tinha escrito `0,62 · clamp(1 − uDissolve·1,5)`. Numa carga nova com salto até o ponto o objeto já está formado (base 0,62);
+rolando de cima para baixo o objeto é "posado" muito antes de se formar (dissolução 1) e a base fica **0 para sempre**: a
+sombra de contato nunca aparecia na rolagem normal. Correção: base fixa `CONTACT_OPACITY = 0,62` (exportada de `materials.ts`,
+usada por `objects.ts` e `Experience.ts`).
+
+Consequência visual (intencional, é o visual do "carga nova" que a Trilha P já tomava como referência): a sombra de contato
+elíptica sob cada objeto agora aparece também ao rolar normalmente (`shots2/cmp-ia-d1.png`, 0,24 % dos pixels no desktop).
+
+`revisit.mjs` depois da correção: desktop 1440×900, ia/sites/produtos/modelos × 0,3/0,6/0,9 = 12 pontos, diferença 0,000 %
+(maior RMSE 0,00003); mobile 390×844, ia/modelos = 6 pontos, 0,000 %. Antes: 0,313 % e 1,044 % no pior ponto.
+
+### 8.3 Números, antes (139f7f6) → depois
+
+Rolagem contínua, `measure.mjs`, SwiftShader (dev build, mesmos parâmetros dos baselines da §2; ruído ±5–10 %):
+
+| Cenário | fps | p95 (ms) | p99 (ms) | quadros > 33 ms | GPU/quadro | rects/quadro |
+|---|---|---|---|---|---|---|
+| Desktop DPR 1, 1500 px/s | 25,5 → 26,2 | 116,7 → 116,7 | 450 → 433 | 84 → 88 | 27,7 → 26,4 | 31,1 → 22,1 |
+| Desktop DPR 1, 400 px/s | 32,9 → 32,8 | 100 → 100 | 133 → 117 | 432 → 440 | 20,6 → 20,6 | 30,9 → 22,0 |
+| Desktop DPR 2 (adaptativo), 1500 px/s | 21,3 → 27,0 | 166,8 → 100 | 433 → 300 | 75/241 → 93/306 | 31,4 → 24,8 | |
+| Desktop DPR 2 (adaptativo), 400 px/s | 32,7 → 37,7 | 100 → 83,3 | 117 → 100 | 439/1389 → 422/1598 | 20,3 → 17,3 | |
+| Mobile 4× CPU, DPR 2 fixo, 1500 px/s | 18,6 → 20,2 | 150 → 133 | 533 → 500 | 118/204 → 136/221 | 28,9 → 24,6 | 31,8 → 22,6 |
+| Mobile 4× CPU, DPR 2 fixo, 500 px/s | 22,8 → 23,9 | 116,7 → 99,9 | 167 → 150 | 452/749 → 627/784 | 22,2 → 19,1 | 31,1 → 22,1 |
+
+Custo de GPU por quadro (`gpu-sections.mjs`, canvas DPR 2, média das 24 posições, ms no processo de GPU do SwiftShader):
+**95,6 → 44,4 (−54 %)**; sem sombra 84,4 → 39,2; sem sólidos 17,0 → 6,4; DPR 1 forçado 35,5 → 23,8 (sem MSAA). Isto é o efeito
+do teto 1,5 + sem MSAA em tela retina (2160×1350 em vez de 2880×1800).
+
+Engasgos de primeiro uso (`hitches.mjs`): desktop pico de JS 157 → 85 ms (4 picos > 8 ms em ambos); mobile 4× 103 → 77 ms
+(11 → 12 picos). Menos pico, mas o resto do primeiro uso (envio de geometrias e compilação de programas) continua.
+
+Honestidade sobre os números: em tela 1× (DPR 1) nada do orçamento de pixels atua (o canvas já é 1440×900 com MSAA), e as
+métricas ficaram dentro do ruído; o ganho de GPU é da retina (DPR 2 → 1,5 sem MSAA) e do render sob demanda quando parado.
+O gargalo restante em 1× é o custo por pixel do material (IBL, mapas, sombra), mantido por decisão de visual.
+
+### 8.4 Visual (antes 139f7f6 × depois), `/tmp/claude-0/s/164995823113/scratchpad/v7-perf/shots2/`
+
+* Desktop DPR 1 (24 capturas): 17 idênticas; diferem a sombra de contato (ia 0,24 %, processo 0,14–0,34 %, modelos 0,04 %) e,
+  no processo, o assentamento das molas.
+* Desktop DPR 2 (`base-d2` 2880×1800 MSAA × `new-d2` 2160×1350 sem MSAA, esticado): até 2 % dos pixels acima de 12/255,
+  nas bordas e nas partículas; lado a lado (`crop-sw-d2.png`) equivalente, ligeiramente mais suave.
+* Mobile (30 capturas, DPR 2, MSAA desligado): até 1,3 % dos pixels nas bordas; sem diferença de composição.
+* Fluxo/hover/clique (`tests/visual/flow.mjs`, ia): hover segue o cursor, clique fragmenta e recompõe (`flow2/1440x900/sheet-click-ia.png`).
+
+### 8.5 Reproduzir
+
+`tests/perf/revisit-probe.mjs` (revisit com `PRE=<js>` para isolar causas) e `tests/perf/shots.mjs --dpr 2`.

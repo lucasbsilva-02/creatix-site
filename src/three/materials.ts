@@ -10,6 +10,9 @@ import type { SceneColors } from './lighting';
  * Cores: sempre derivadas de SceneColors (object, object2, accentA, accentB). Nada de cinza neutro.
  */
 
+/** Opacidade nominal da sombra de contato (a de repouso; a cena a modula por dissolução e volume). */
+export const CONTACT_OPACITY = 0.62;
+
 export type MatKey =
   | 'alu' // alumínio anodizado escovado, cor do objeto
   | 'alu2' // alumínio escovado, cor do objeto 2
@@ -308,7 +311,7 @@ export function createMatSet(texSize: number, dz: DissolveUniforms, tex = getTex
         break;
       case 'shadow': {
         const p = new THREE.MeshPhysicalMaterial({ color: 0x000000, roughness: 1, metalness: 0, specularIntensity: 0, transparent: true, depthWrite: false });
-        p.alphaMap = tex.radial; p.opacity = 0.62;
+        p.alphaMap = tex.radial; p.opacity = CONTACT_OPACITY;
         mat = p; break;
       }
     }

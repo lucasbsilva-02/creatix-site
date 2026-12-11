@@ -17,7 +17,7 @@ const ONLY = opt('only', '');
 const W = mobile ? 390 : 1440, H = mobile ? 844 : 900;
 fs.mkdirSync(OUT, { recursive: true });
 const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
-const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: mobile ? 2 : 1, isMobile: mobile, hasTouch: mobile });
+const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: Number(opt('dpr', mobile ? 2 : 1)), isMobile: mobile, hasTouch: mobile });
 const page = await ctx.newPage();
 await page.addInitScript(() => {
   Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', { get: () => 8 });

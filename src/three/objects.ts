@@ -4,7 +4,7 @@ import { MeshSurfaceSampler } from 'three/examples/jsm/math/MeshSurfaceSampler.j
 import { createDissolve, dissolveDepthMaterial, type DissolveUniforms } from './dissolve';
 import type { SceneColors } from './lighting';
 import type { ObjectId } from './scrollState';
-import { createMatSet, MAT_ROLE, UV_SCALE, type MatKey } from './materials';
+import { CONTACT_OPACITY, createMatSet, MAT_ROLE, UV_SCALE, type MatKey } from './materials';
 import { boxUV, setDetail, setTint, type Built, type Quality } from './objects/kit';
 import { buildSoftware } from './objects/software';
 import { buildIA } from './objects/ia';
@@ -275,7 +275,7 @@ export function buildSolid(id: Exclude<ObjectId, 'logo'>, q: Quality, castShadow
       built.tick?.(dt, inner, mats);
       if (shadowMesh) {
         const m = mats.get('shadow');
-        m.opacity = 0.62 * THREE.MathUtils.clamp(1 - dz.uDissolve.value * 1.5, 0, 1);
+        m.opacity = CONTACT_OPACITY * THREE.MathUtils.clamp(1 - dz.uDissolve.value * 1.5, 0, 1);
         shadowMesh.visible = m.opacity > 0.004;
       }
     },

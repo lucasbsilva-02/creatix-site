@@ -28,7 +28,11 @@ describe('LightRig (luz coral/magenta)', () => {
 
 describe('LightRig: política do mapa de sombra (PERF-v7)', () => {
   const probeOf = (rig: LightRig) => rig.group.getObjectByName('env-probe') as THREE.Mesh;
-  const frame = (rig: LightRig, c: THREE.Vector3, r = 1) => {
+  let sig = 0;
+  /** `moving` = o conteúdo que projeta sombra muda neste quadro (assinatura diferente da anterior) */
+  const frame = (rig: LightRig, c: THREE.Vector3, r = 1, moving = true) => {
+    if (moving) sig += 1;
+    rig.setShadowContent(sig);
     rig.aim(c, r, 0, 0.35);
     // o desenho principal: o mapa é refeito se needsUpdate; a matriz "fresca" é simulada pelo teste
     const redrawn = rig.key.shadow.needsUpdate;
@@ -37,13 +41,35 @@ describe('LightRig: política do mapa de sombra (PERF-v7)', () => {
     return redrawn;
   };
 
-  it('autoUpdate desligado e redesenho em quadros alternados em repouso', () => {
+  it('autoUpdate desligado e redesenho em quadros alternados enquanto o conteúdo se move', () => {
     const rig = new LightRig({ shadowSize: 1024 });
     expect(rig.key.shadow.autoUpdate).toBe(false);
     const c = new THREE.Vector3(1, 2, 0);
     const seq = Array.from({ length: 8 }, () => frame(rig, c));
     expect(seq.filter(Boolean).length).toBe(4);
     expect(seq[0]).toBe(true);
+  });
+
+  it('parado (luz e conteúdo iguais): um único redesenho exato, depois o mapa é reaproveitado; mover de novo volta à política', () => {
+    const rig = new LightRig({ shadowSize: 1024 });
+    const c = new THREE.Vector3(1, 2, 0);
+    frame(rig, c); frame(rig, c); // movendo
+    const seq = Array.from({ length: 6 }, () => frame(rig, c, 1, false));
+    expect(seq.filter(Boolean).length).toBe(1); // o redesenho de assentamento
+    const again = [frame(rig, c), frame(rig, c)];
+    expect(again.some(Boolean)).toBe(true); // em movimento volta a redesenhar a cada `shadowEvery` quadros
+  });
+
+  it('o quadro assentado não depende do caminho: mesma luz e conteúdo, redesenho com os parâmetros finais', () => {
+    const a = new LightRig({ shadowSize: 1024 }), b = new LightRig({ shadowSize: 1024 });
+    const fin = new THREE.Vector3(0.3, 0.1, 0);
+    // a chega por vários quadros; b salta direto
+    for (let i = 0; i < 5; i++) frame(a, new THREE.Vector3(0.3 - 0.01 * (5 - i), 0.1, 0));
+    frame(a, fin); frame(a, fin, 1, false);
+    frame(b, fin); frame(b, fin, 1, false);
+    // no quadro parado seguinte os dois já redesenharam com (fin): as matrizes coincidem
+    expect(frame(a, fin, 1, false)).toBe(false);
+    expect(a.key.shadow.matrix.equals(b.key.shadow.matrix)).toBe(true);
   });
 
   it('translação do foco: mapa reaproveitado e matriz deslocada (mesma sombra relativa ao objeto)', () => {
