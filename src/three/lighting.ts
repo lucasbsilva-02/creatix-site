@@ -114,7 +114,30 @@ export class LightRig {
   /** intensidade do ambiente do tema atual; aplicada à cena antes de cada desenho (ver ensureEnvironment) */
   envIntensity: number = ENV_INTENSITY.dark;
   private keyDir = new THREE.Vector3();
-
+  /**
+   * Política do mapa de sombra (PERF-v7): `shadow.autoUpdate` fica desligado e o mapa só é redesenhado quando
+   * (a) a forma da luz mudou (escala do foco, azimute, drama), (b) `markShadowDirty()` foi chamado (hover, tema,
+   * troca de foco) ou (c) a cada `shadowEvery` quadros (rotação ociosa e dissolução são lentas). Nos quadros sem
+   * redesenho o mapa é reaproveitado e a matriz da sombra é deslocada pela translação do foco (a luz acompanha o
+   * objeto, então uma translação rígida preserva o mapa): rolagem sem custo de passe de sombra em quadros alternados.
+   * `shadowEvery = 1` reproduz o comportamento anterior (mapa redesenhado todo quadro).
+   */
+  shadowEvery = 2;
+  private shadowDirty = true;
+  private shadowTick = 0;
+  private lastAim = { c: new THREE.Vector3(1e9, 0, 0), r: 0, az: 0, drama: 0 };
+  /** forma da luz no último redesenho do mapa (a comparação é com ele, não com o quadro anterior: sem deriva acumulada) */
+  private drawn = { r: 0, az: 0, drama: 0 };
+  private curC = new THREE.Vector3();
+  private baseC = new THREE.Vector3();
+  private baseM = new THREE.Matrix4();
+  private tmpT = new THREE.Matrix4();
+  private hasBase = false;
+  private baseFresh = false;
+  /** quantos mapas foram de fato redesenhados (medição) */
+  shadowUpdates = 0;
+  /** por que o mapa foi redesenhado (medição) */
+  shadowWhy = { reshaped: 0, jumped: 0, dirty: 0, tick: 0, base: 0, calls: 0 };
   constructor(opts: RigOptions) {
     this.group.add(this.key, this.key.target, this.rim, this.rim.target, this.kick, this.kick.target, this.fill, this.fill.target, this.hemi);
     if (opts.shadowSize > 0) {
@@ -122,6 +145,8 @@ export class LightRig {
       this.key.castShadow = true;
       this.key.shadow.mapSize.set(size, size);
       this.key.shadow.radius = size >= 2048 ? 1.2 : 1.6;
+      this.key.shadow.autoUpdate = false;
+      this.key.shadow.needsUpdate = true;
     }
     // O ambiente da cena é definido por quem a monta (Experience); esta sonda sem pixels roda antes dos objetos
     // (renderOrder muito negativo) e fixa scene.environmentIntensity no valor do tema, sem depender do dono da cena.
@@ -130,7 +155,10 @@ export class LightRig {
     probe.frustumCulled = false;
     probe.renderOrder = -1000;
     probe.name = 'env-probe';
-    probe.onBeforeRender = (_r, scene) => { scene.environmentIntensity = this.envIntensity; };
+    probe.onBeforeRender = (_r, scene) => {
+      scene.environmentIntensity = this.envIntensity;
+      this.syncShadowMatrix();
+    };
     this.group.add(probe);
   }
 
@@ -144,6 +172,7 @@ export class LightRig {
     this.fill.color.copy(c.accentA).lerp(c.accentB, LIGHT_TUNING.fillMix);
     this.hemi.color.copy(c.accentB);
     this.hemi.groundColor.copy(c.object2).multiplyScalar(0.15);
+    this.markShadowDirty();
     this.hemi.intensity = T.hemi;
     this.fill.intensity = T.fill;
     this.key.intensity = T.key;
@@ -183,6 +212,54 @@ export class LightRig {
     sh.updateProjectionMatrix();
     this.key.shadow.bias = -0.00025;
     this.key.shadow.normalBias = r * 0.008;
+    this.scheduleShadow(c, r, az, drama);
+  }
+
+  /** O próximo desenho incluirá o mapa de sombra (chamar quando algo que projeta sombra mudou sem mudar a luz). */
+  markShadowDirty() {
+    this.shadowDirty = true;
+  }
+
+  private scheduleShadow(c: THREE.Vector3, r: number, az: number, drama: number) {
+    if (!this.key.castShadow) return;
+    const a = this.lastAim;
+    // tolerâncias: 1 % da escala, 0,25° de azimute, 0,03 de drama (a deriva lenta da luz fica abaixo disso por vários quadros)
+    const d = this.drawn;
+    const reshaped = Math.abs(r - d.r) > 0.01 * r || Math.abs(az - d.az) > 0.004 || Math.abs(drama - d.drama) > 0.03;
+    // salto grande do foco (outro objeto entrou): conteúdo novo, não uma translação
+    const jumped = c.distanceToSquared(a.c) > (0.5 * r) ** 2;
+    a.c.copy(c); a.r = r; a.az = az; a.drama = drama;
+    this.curC.copy(c);
+    this.shadowTick = (this.shadowTick + 1) % Math.max(1, this.shadowEvery);
+    const w = this.shadowWhy;
+    w.calls++;
+    if (reshaped) w.reshaped++;
+    else if (jumped) w.jumped++;
+    else if (this.shadowDirty) w.dirty++;
+    else if (!this.hasBase) w.base++;
+    else if (this.shadowTick === 0) w.tick++;
+    if (reshaped || jumped || this.shadowDirty || this.shadowTick === 0 || !this.hasBase) {
+      this.key.shadow.needsUpdate = true;
+      this.shadowDirty = false;
+      this.shadowTick = 0;
+      this.baseFresh = true;
+      this.baseC.copy(c);
+      d.r = r; d.az = az; d.drama = drama;
+      this.shadowUpdates++;
+    }
+  }
+
+  /** Antes do desenho principal: guarda a matriz fresca ou desloca a antiga pela translação do foco. */
+  private syncShadowMatrix() {
+    const sh = this.key.shadow;
+    if (!this.key.castShadow) return;
+    if (this.baseFresh) {
+      this.baseM.copy(sh.matrix);
+      this.hasBase = true;
+      this.baseFresh = false;
+    } else if (this.hasBase) {
+      sh.matrix.copy(this.baseM).multiply(this.tmpT.makeTranslation(this.baseC.x - this.curC.x, this.baseC.y - this.curC.y, this.baseC.z - this.curC.z));
+    }
   }
 }
 

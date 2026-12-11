@@ -65,7 +65,8 @@ function dataTex(size: number, data: Uint8Array, srgb = false): THREE.DataTextur
   t.magFilter = THREE.LinearFilter;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true;
-  t.anisotropy = 4;
+  // anisotropia proporcional à resolução: texturas de 256/128 px (mobile/low) não têm detalhe fino para filtrar
+  t.anisotropy = size >= 512 ? 4 : size >= 256 ? 2 : 1;
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
   t.needsUpdate = true;
   return t;
@@ -92,16 +93,21 @@ function heightToNormal(h: Float32Array, n: number, strength: number, rough?: Fl
 }
 
 function fbm(n: number, layers: [number, number, number][], seed: number): Float32Array {
-  const h = new Float32Array(n * n);
+  // laço por camada (sem closure por pixel); a soma segue a mesma ordem de camadas por pixel, então o resultado é idêntico
+  const acc = new Float64Array(n * n);
   let norm = 0;
   for (const [, , a] of layers) norm += a;
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      let v = 0;
-      layers.forEach(([fx, fy, a], k) => { v += a * vnoise((i / n) * fx, (j / n) * fy, fx, fy, seed + k * 17); });
-      h[j * n + i] = v / norm;
+  for (let k = 0; k < layers.length; k++) {
+    const [fx, fy, a] = layers[k];
+    const sd = seed + k * 17;
+    for (let j = 0; j < n; j++) {
+      const y = (j / n) * fy;
+      const row = j * n;
+      for (let i = 0; i < n; i++) acc[row + i] += a * vnoise((i / n) * fx, y, fx, fy, sd);
     }
   }
+  const h = new Float32Array(n * n);
+  for (let i = 0; i < h.length; i++) h[i] = acc[i] / norm;
   return h;
 }
 
@@ -151,13 +157,14 @@ export function getTextures(size: number): SharedTextures {
   const ha = new Float32Array(n * n);
   const hh = new Float32Array(n * n);
   const apothem = Math.sqrt(3) / 2;
+  const HEX_CENTERS = [0, 0, 1.5, apothem, 3, 0, 1.5, -apothem, 0, Math.sqrt(3), 3, Math.sqrt(3), 1.5, apothem * 3];
   const hexD = (x: number, y: number) => Math.max(Math.abs(y), Math.abs(x) * apothem + Math.abs(y) * 0.5);
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const x = ((i + 0.5) / n) * 3, y = ((j + 0.5) / n) * Math.sqrt(3);
       // dois centros por período: (0,0) e (1.5, sqrt(3)/2); considera vizinhos para o ladrilhamento
       let d = 9;
-      for (const [cx, cy] of [[0, 0], [1.5, apothem], [3, 0], [1.5, -apothem], [0, Math.sqrt(3)], [3, Math.sqrt(3)], [1.5, apothem * 3]]) d = Math.min(d, hexD(x - cx, y - cy));
+      for (let c = 0; c < HEX_CENTERS.length; c += 2) d = Math.min(d, hexD(x - HEX_CENTERS[c], y - HEX_CENTERS[c + 1]));
       const rel = d / apothem; // 0 centro, 1 borda do hexágono
       ha[j * n + i] = rel < 0.74 ? 0 : 1;
       hh[j * n + i] = Math.min(1, Math.max(0, (rel - 0.66) / 0.16));
