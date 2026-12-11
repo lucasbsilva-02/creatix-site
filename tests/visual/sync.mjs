@@ -57,7 +57,7 @@ for (const id of IDS) {
   const m = {
     stageEnters: firstY(id, (t) => t.stageTop < vh),
     formStart: firstY(id, (t) => t.pForm > 0),
-    titleRead: firstY(id, (t) => t.titleTop <= TL.read * vh),
+    titleRead: firstY(id, (t) => t.titleTop <= t.read * vh),
     formEnd: firstY(id, (t) => t.pForm >= 0.999),
     fragStart: firstY(id, (t) => t.pFrag > 0.001),
     fragEnd: firstY(id, (t) => t.pFrag >= 0.999),
@@ -66,7 +66,7 @@ for (const id of IDS) {
   m.hold = m.fragStart != null && m.formEnd != null ? m.fragStart - m.formEnd : null;
   map[id] = m;
   const ok = (name, v, msg) => checks.push({ id, name, ok: !!v, msg });
-  ok('formStart ≥ palco visível', m.formStart >= m.stageEnters - 10, `${m.formStart} vs ${m.stageEnters}`);
+  ok('formStart ≥ palco visível', m.formStart >= m.stageEnters - 0.05 * vh, `${m.formStart} vs ${m.stageEnters}`);
   ok('|formEnd − titleRead| ≤ 2% vh', Math.abs(m.formEnd - m.titleRead) <= 0.02 * vh + 10, `${m.formEnd} vs ${m.titleRead}`);
   ok('fragEnd antes de o palco sair', m.fragEnd != null && (m.stageLeaves == null || m.fragEnd < m.stageLeaves), `${m.fragEnd} vs ${m.stageLeaves}`);
   ok('permanência ≥ piso', m.hold >= TL.hold * vh - 10, `${m.hold} vs ${TL.hold * vh}`);

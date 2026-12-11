@@ -185,21 +185,28 @@ export interface TimelineOut {
   d: number;
   /** distância equivalente ao início da formação (já com o piso) */
   d0: number;
+  /** linha de leitura efetiva (fração de vh): sobe para objetos empilhados acima do título */
+  read: number;
 }
 
 export function objectTimeline(r: TimelineRects, t: Timeline): TimelineOut {
   const vh = r.vh;
-  const d = r.titleTop - t.read * vh;
-  const d0 = Math.max(t.enter * vh + (r.titleTop - r.stageTop) - t.read * vh, t.floorForm * vh);
-  const pForm = clamp(1 - d / d0);
   const cy = r.stageTop + r.stageH / 2;
+  // objeto empilhado acima do título (mobile, produtos): a leitura só se completa com o objeto fora da zona de saída,
+  // então a linha de leitura desce até deixar o centro do palco em `exit0 + hold` (limitada a 0,7 vh)
+  const stacked = r.titleTop > cy;
+  const read = stacked ? Math.min(0.7, Math.max(t.read, t.exit0 + t.hold + (r.titleTop - cy) / vh)) : t.read;
+  const d = r.titleTop - read * vh;
+  // início: o palco cruza `enter`; o piso de 0,35 vh vence (pode antecipar o início, só com o palco ainda fora da tela)
+  const d0 = Math.max(t.enter * vh + (r.titleTop - r.stageTop) - read * vh, t.floorForm * vh);
+  const pForm = clamp(1 - d / d0);
   const pStage = clamp((t.exit0 * vh - cy) / ((t.exit0 - t.exit1) * vh));
   const pSec = clamp((t.secB0 * vh - r.sectionBottom) / ((t.secB0 - t.secB1) * vh));
   let pFrag = Math.max(pStage, pSec);
   // nunca antes do fim da formação + permanência (rampa curta para não haver salto)
   if (!r.pinned) pFrag = Math.min(pFrag, clamp((-d - t.hold * vh) / (0.12 * vh)));
   if (pForm < 1) pFrag = 0;
-  return { pForm, pFrag, d, d0 };
+  return { pForm, pFrag, d, d0, read };
 }
 
 /**

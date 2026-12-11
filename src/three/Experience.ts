@@ -96,7 +96,7 @@ interface DebugApi {
   matterVisible(): number;
   matterInfo(): { particles: number; mainVisible: boolean; hoverVisible: boolean; introParticles: number; calls: number; active: string[] };
   /** timeline de cada objeto no quadro atual (pForm, pFrag, frente, hover) */
-  timelines(): Record<string, { pForm: number; pFrag: number; front: number; hover: number; stageTop: number; titleTop: number; stageCy: number; stageH: number; sectionBottom: number }>;
+  timelines(): Record<string, { read: number; pForm: number; pFrag: number; front: number; hover: number; stageTop: number; titleTop: number; stageCy: number; stageH: number; sectionBottom: number }>;
   /** progresso linear e volume da logo no quadro atual */
   logoInfo(): { lin: number; vol: number; visible: boolean };
   /** simula o ponteiro (px CSS) sem eventos */
@@ -157,7 +157,7 @@ export class Experience {
   private tmpV = new THREE.Vector3();
   private fronts = new Map<string, number>();
   /** timeline por objeto no quadro atual */
-  private tl = new Map<string, { pForm: number; pFrag: number; front: number; stageTop: number; stageH: number; titleTop: number; sectionBottom: number }>();
+  private tl = new Map<string, { read: number; pForm: number; pFrag: number; front: number; stageTop: number; stageH: number; titleTop: number; sectionBottom: number }>();
   private titleCache = new Map<number, Element | null>();
   private sectionCache = new Map<number, Element | null>();
   private logoLin = 0;
@@ -736,7 +736,7 @@ export class Experience {
       const stage = this.stageEl(n);
       const sec = this.sectionOf(n);
       const title = this.titleOf(n);
-      let out = { pForm: 0, pFrag: 0 };
+      let out = { pForm: 0, pFrag: 0, read: t.read };
       let sr = { top: vh * 3, height: 0 }, tr = { top: vh * 3 }, br = { bottom: vh * 4 };
       if (stage && sec && title) {
         sr = stage.getBoundingClientRect();
@@ -1289,7 +1289,7 @@ export class Experience {
       timelines() {
         const out: ReturnType<DebugApi['timelines']> = {};
         self.updateTimelines();
-        for (const [id, t] of self.tl) out[id] = { pForm: t.pForm, pFrag: t.pFrag, front: t.front, hover: id === self.hv.id ? self.hv.S : 0, stageTop: t.stageTop, titleTop: t.titleTop, stageCy: t.stageTop + t.stageH / 2, stageH: t.stageH, sectionBottom: t.sectionBottom };
+        for (const [id, t] of self.tl) out[id] = { read: t.read, pForm: t.pForm, pFrag: t.pFrag, front: t.front, hover: id === self.hv.id ? self.hv.S : 0, stageTop: t.stageTop, titleTop: t.titleTop, stageCy: t.stageTop + t.stageH / 2, stageH: t.stageH, sectionBottom: t.sectionBottom };
         return out;
       },
       logoInfo() { return { lin: self.logoLin, vol: self.logoVol, visible: self.logoShown }; },
