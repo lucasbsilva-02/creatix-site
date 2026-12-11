@@ -2,21 +2,30 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { SYMBOL_VIEWBOX } from '../brand/logo';
 import { Dust, DUST_COUNT, cloudSamples, vortexSamples } from './dust';
-import { createDissolve } from './dissolve';
+import { applyRankVolume, createDissolve } from './dissolve';
 import {
   fallbackRect, fitPointsToRect, fitSphereToRect, mapViewBoxToRect, projectPx, unprojectPx, validRect, worldPerPx,
   type CamParams, type Rect, type Viewport,
 } from './fit';
-import { ease, INTRO, IntroRibbons } from './intro';
+import { ease, INTRO, IntroMatter, introSolid } from './intro';
+import { cloudSet, Matter, MATTER_COUNT } from './matter';
+import { buildRankVolume, sampleSurface } from './sampling';
 import { LightRig, readSceneColors, type SceneColors, type SceneTheme } from './lighting';
 import {
   buildCenterlineField, buildLogoGeometry, centerlineLength, createLogoDepthMaterial, createLogoMaterial,
   createLogoUniforms, LOGO_K, LOGO_W, SYM_CX, SYM_CY,
 } from './logo3d';
-import { buildSolid, QUALITY, surfaceSamples, type SolidObject } from './objects';
+import { buildSolid, QUALITY, type SolidObject } from './objects';
 import {
-  dissolveFor, dustAlpha, dustPair, logoDissolve, logoVolume, smoothstep, STATE_COUNT, STATE_OBJECT, type ObjectId,
+  dissolveFor, dustAlpha, dustPair, finishFor, logoDissolve, logoVolume, smoothstep, STATE_COUNT, STATE_OBJECT, stepSpring,
+  type ObjectId, type Spring,
 } from './scrollState';
+
+/** Campos que a trilha B2 acrescenta a SolidObject; opcionais para funcionar com a versão atual de objects.ts. */
+type SolidLike = SolidObject & Partial<{
+  parts: { object: THREE.Object3D; depth: number }[];
+  hitMeshes: THREE.Mesh[];
+}>;
 
 export type Tier = 'high' | 'mobile' | 'low';
 
@@ -41,7 +50,6 @@ const HOME: Record<Exclude<ObjectId, 'logo'>, number> = { software: 3, ia: 4, si
 /** Pose da logo com volume (estado 1): de frente à esquerda, levemente de baixo, para as laterais lerem escuras. */
 const LOGO_RY = -0.62;
 const LOGO_RX = -0.12;
-const INTRO_VOL = 0.62;
 
 const root = () => document.documentElement;
 const CL_LEN = centerlineLength();
@@ -50,6 +58,15 @@ interface DebugApi {
   debugBounds(): { id: string; bounds: Rect; stage: Rect | null; viewport: Viewport }[];
   info(): { calls: number; triangles: number; frameMs: number; dpr: number; state: number; logoMode: string };
   introSeek(t: number): void;
+  /** posiciona o estado contínuo (sem mola) e desenha; para sequências de quadros */
+  seek(s: number): void;
+  /** partículas com alfa ≥ 0,5 no estado s (réplica em CPU) */
+  matterVisible(s: number): number;
+  matterInfo(): { particles: number; mainVisible: boolean; hoverVisible: boolean; introParticles: number; calls: number };
+  /** congela o relógio de animação ociosa (para diffs de pixels) */
+  freezeTime(on: boolean): void;
+  /** simula um rAF sem esperar (avança dt segundos) */
+  step(dt: number): void;
   introRestart(): void;
   lockLogo(mode: 'webgl' | 'dom' | null): void;
   renderNow(): void;
@@ -82,9 +99,11 @@ export class Experience {
   private logoGeo: THREE.BufferGeometry;
   private logoHull: Float32Array;
 
-  private solids = new Map<Exclude<ObjectId, 'logo'>, SolidObject>();
+  private solids = new Map<Exclude<ObjectId, 'logo'>, SolidLike>();
   private dust: Dust;
-  private ribbons: IntroRibbons | null = null;
+  private matter: Matter;
+  private introMatter: IntroMatter | null = null;
+  private fitScale = new Map<string, number>();
   private ribbonShared = {
     uKeyDir: { value: new THREE.Vector3(-0.4, 0.5, 0.8) },
     uKeyColor: { value: new THREE.Color() },
@@ -94,7 +113,9 @@ export class Experience {
 
   // estado
   private viewport: Viewport = { w: 1, h: 1 };
-  private state = 0;
+  private spring: Spring = { x: 0, v: 0 };
+  private get state() { return this.spring.x; }
+  private set state(v: number) { this.spring.x = v; this.spring.v = 0; }
   private stateTarget = 0;
   private time = 0;
   private introDone = false;
@@ -108,6 +129,7 @@ export class Experience {
   private stageCache = new Map<number, Element | null>();
   private dirty = true;
   private paused = false;
+  private timeFrozen = false;
 
   // loop
   private raf = 0;
@@ -122,12 +144,23 @@ export class Experience {
   private lastFrameMs = 16;
   private disposed = false;
 
+  // interação (desktop: seguir o mouse e fragmentar por hover; touch: pulso no toque)
+  private fine = false;
+  private ptr = { x: 0, y: 0, inside: false, moved: false, tapX: 0, tapY: 0, tap: false };
+  private follow = { yaw: 0, pitch: 0, x: 0, y: 0, cx: 0, cy: 0 };
+  private ray = new THREE.Raycaster();
+  private hv = {
+    id: null as Exclude<ObjectId, 'logo'> | null, lin: 0, want: false,
+    c: new THREE.Vector3(), target: new THREE.Vector3(), pulse: -1, has: false,
+  };
+
   constructor(private canvas: HTMLCanvasElement, private opts: ExperienceOptions) {
     this.tier = TIERS[opts.tier];
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: this.tier.msaa,
-      alpha: false,
+      alpha: true,
+      premultipliedAlpha: true,
       powerPreference: 'high-performance',
     });
     this.dprCap = Math.min(window.devicePixelRatio || 1, this.tier.dpr);
@@ -142,7 +175,7 @@ export class Experience {
     }
 
     this.colors = readSceneColors();
-    this.renderer.setClearColor(this.colors.base, 1);
+    this.renderer.setClearColor(this.colors.base, 0);
 
     this.camera.position.set(0, 0, CAM.z);
     this.scene.add(this.world);
@@ -183,7 +216,7 @@ export class Experience {
     // --- objetos sólidos --------------------------------------------------------------------------
     const q = QUALITY[opts.tier];
     for (const id of Object.keys(HOME) as (keyof typeof HOME)[]) {
-      const o = buildSolid(id, q, this.tier.shadow > 0);
+      const o = buildSolid(id, q, this.tier.shadow > 0) as SolidLike;
       o.pivot.visible = false;
       this.world.add(o.pivot);
       this.solids.set(id, o);
@@ -192,7 +225,16 @@ export class Experience {
     // --- poeira -----------------------------------------------------------------------------------
     this.dust = new Dust(this.tier.dust);
     this.world.add(this.dust.points);
+
+    // --- matéria (partículas de formação) -----------------------------------------------------------
+    this.matter = new Matter(MATTER_COUNT[opts.tier], this.logoU);
+    this.scene.add(this.matter.points, this.matter.hoverPoints);
     this.buildFormations();
+    this.fine = !opts.reducedMotion && window.matchMedia('(pointer: fine)').matches;
+    window.addEventListener('pointermove', this.onPointerMove, { passive: true });
+    window.addEventListener('pointerdown', this.onPointerDown, { passive: true });
+    document.documentElement.addEventListener('pointerleave', this.onPointerLeave);
+    window.addEventListener('blur', this.onPointerLeave);
 
     this.refreshTheme();
     this.resize();
@@ -209,34 +251,48 @@ export class Experience {
 
   private buildFormations() {
     const n = this.tier.dust;
-    this.dust.setSamples('logo', surfaceSamples(this.logoGeo, n, 3));
-    for (const [id, o] of this.solids) this.dust.setSamples(id, o.sample(n, 100 + HOME[id]));
+    const nm = MATTER_COUNT[this.opts.tier];
+    // poeira (nuvem difusa e discreta)
     this.dust.setSamples('cloud', cloudSamples(n));
     this.dust.setSamples('vortex', vortexSamples(n));
+    // matéria: amostras de superfície + volume de rank para a máscara de revelação de cada malha
+    const logoSet = sampleSurface(this.logoGeo, nm, 3, 4);
+    this.matter.setFormation('logo', logoSet);
+    this.dust.setSamples('logo', logoSet.pos.subarray(0, n * 3));
+    applyRankVolume(this.logoDz, buildRankVolume(logoSet), logoSet.radius);
+    for (const [id, o] of this.solids) {
+      const set = sampleSurface(o.surface, nm, 100 + HOME[id], 0);
+      this.matter.setFormation(id, set);
+      this.dust.setSamples(id, set.pos.subarray(0, n * 3));
+      applyRankVolume(o.dz, buildRankVolume(set), set.radius);
+    }
+    this.matter.setFormation('cloud', cloudSet(nm));
   }
 
   private startIntro() {
-    this.ribbons?.dispose();
-    if (this.ribbons) this.logoPivot.remove(this.ribbons.group);
-    this.ribbons = new IntroRibbons(this.ribbonShared, this.opts.tier);
-    this.logoPivot.add(this.ribbons.group);
+    this.disposeIntro();
+    this.introMatter = new IntroMatter(this.opts.tier, this.logoGeo, this.logoDz, this.ribbonShared);
+    this.scene.add(this.introMatter.points);
     this.introDone = false;
     this.handoffDone = false;
     this.introClock = 0;
     this.introSpeed = this.introSpeedTarget = 1;
-    this.logoU.uHead.value = -1;
+    this.logoU.uHead.value = 2;
     this.setLogoMode('webgl');
     root().classList.remove('lockup-reveal');
+  }
+
+  private disposeIntro() {
+    if (!this.introMatter) return;
+    this.scene.remove(this.introMatter.points);
+    this.introMatter.dispose();
+    this.introMatter = null;
   }
 
   private finishIntro(callDone: boolean) {
     this.introDone = true;
     this.handoffDone = true;
-    if (this.ribbons) {
-      this.logoPivot.remove(this.ribbons.group);
-      this.ribbons.dispose();
-      this.ribbons = null;
-    }
+    this.disposeIntro();
     this.logoU.uHead.value = 2;
     this.dirty = true;
     if (callDone) this.opts.onIntroDone?.();
@@ -258,10 +314,11 @@ export class Experience {
   /** Relê as variáveis CSS --c-base e --scene-* do tema ativo. Sem parâmetros (contrato do PLAN-v3 §6). */
   refreshTheme() {
     this.colors = readSceneColors();
-    this.renderer.setClearColor(this.colors.base, 1);
+    this.renderer.setClearColor(this.colors.base, 0);
     this.rig.setColors(this.colors);
     for (const o of this.solids.values()) o.setColors(this.colors);
     this.dust.setColors(this.colors);
+    this.matter.setColors(this.colors);
     this.logoDz.uDzEdge.value.copy(this.colors.accentB);
     this.ribbonShared.uKeyColor.value.copy(this.colors.key);
     this.ribbonShared.uFillColor.value.copy(this.colors.fill);
@@ -307,6 +364,7 @@ export class Experience {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.dust.material.uniforms.uSize.value = 1;
+    this.dust.material.uniforms.uPx.value = this.dpr;
     this.dirty = true;
   };
 
@@ -392,11 +450,8 @@ export class Experience {
    */
   private advance(dt: number): boolean {
     const reduced = this.opts.reducedMotion;
-    this.time += reduced ? 0 : dt;
-    if (!reduced) {
-      this.state += (this.stateTarget - this.state) * (1 - Math.exp(-dt * 5.5));
-      if (Math.abs(this.stateTarget - this.state) < 0.002) this.state = this.stateTarget;
-    }
+    this.time += reduced || this.timeFrozen ? 0 : dt;
+    if (!reduced) stepSpring(this.spring, this.stateTarget, dt);
     const s = this.state;
     const inIntro = !this.introDone;
     if (inIntro) {
@@ -404,7 +459,7 @@ export class Experience {
       this.introClock += dt * this.introSpeed;
     }
 
-    const settled = !inIntro && s === this.stateTarget;
+    const settled = !inIntro && s === this.stateTarget && !this.interacting();
     const needed = this.neededObjects(s, inIntro);
     const faq = Math.abs(s - 10) < 0.02;
     const logoDom = this.handoffDone && this.logoMode === 'dom' && !needed.solids.size && dustAlpha(s) <= 0.002;
@@ -481,10 +536,11 @@ export class Experience {
     const reduced = this.opts.reducedMotion;
     const t = this.introClock;
     const inIntro = !this.introDone;
+    this.updateFollow(dt, inIntro);
 
     // --- câmera da abertura: dolly suave + pequena rolagem que se desfaz
     if (inIntro) {
-      const e = ease(t / (INTRO.settleEnd + 0.2));
+      const e = ease(t / INTRO.landEnd);
       this.camera.position.z = CAM.z + 2.6 * (1 - e);
       this.camera.rotation.z = 0.05 * (1 - e);
     } else {
@@ -493,21 +549,15 @@ export class Experience {
     }
 
     // --- logo
-    const logoDissolveV = inIntro ? 0 : logoDissolve(s);
-    let vol = logoVolume(s);
-    let drawHead = 2;
-    if (inIntro) {
-      const settle = smoothstep(INTRO.drawEnd, INTRO.settleEnd, t);
-      vol = INTRO_VOL * (1 - settle);
-      drawHead = ease((t - INTRO.drawStart) / (INTRO.drawEnd - INTRO.drawStart)) * 1.02;
-      if (t < INTRO.drawStart) drawHead = -1;
-    }
+    const logoDissolveV = inIntro ? 1 - introSolid(t) : logoDissolve(s);
+    const vol = inIntro ? 0 : logoVolume(s);
     const stage0 = this.stageRect(0);
     const stage1 = this.stageRect(1);
     const stage11 = this.stageRect(11);
     const f0 = this.flatFit(0, stage0 ?? fallbackRect(vp));
-    const ry = LOGO_RY * (inIntro ? (vol / INTRO_VOL) * 0.7 : vol) + (reduced ? 0 : Math.sin(this.time * 0.33) * 0.07 * vol);
-    const rx = LOGO_RX * (inIntro ? (vol / INTRO_VOL) * 0.7 : vol);
+    const fw = this.follow;
+    const ry = LOGO_RY * vol + (reduced ? 0 : Math.sin(this.time * 0.33) * 0.07 * vol) + fw.yaw * vol;
+    const rx = LOGO_RX * vol + fw.pitch * vol;
     let pos: { x: number; y: number } = f0.pos;
     let scale = f0.scale;
     if (!inIntro && s > 5) {
@@ -529,7 +579,7 @@ export class Experience {
     this.logoMesh.scale.z = Math.max(0.001, vol);
     this.logoU.uCollapse.value = 1 - vol;
     this.logoU.uFlat.value = 1 - smoothstep(0.02, 0.4, vol);
-    this.logoU.uHead.value = drawHead;
+    this.logoU.uHead.value = 2;
     // meia espessura de suavização do desenho, em unidades de u (≈ 1,2 px)
     const pxLen = CL_LEN * LOGO_K * scale / worldPerPx(0, vp, CAM);
     this.logoU.uSoft.value = 1.2 / Math.max(50, pxLen);
@@ -545,13 +595,13 @@ export class Experience {
     this.setLogoMode(wantDom ? 'dom' : 'webgl');
     this.updateClosingReveal(wantDom && s > 5);
 
-    // --- abertura: fitas, poeira em vórtice, entrega ao SVG
-    let dustMixIntro: { mix: number; alpha: number } | null = null;
+    // --- abertura: fluxos de partículas, poeira rarefeita, entrega ao SVG
+    let dustIntro: { mix: number; alpha: number } | null = null;
     if (inIntro) {
-      this.ribbons?.update(t);
-      dustMixIntro = {
-        mix: ease((t - 0.5) / 3.7),
-        alpha: 0.7 * smoothstep(0.3, 1.3, t) * (1 - smoothstep(3.4, 4.5, t)),
+      this.introMatter?.update(t, this.dpr);
+      dustIntro = {
+        mix: 0,
+        alpha: 0.5 * smoothstep(INTRO.dustIn, 2.2, t) * (1 - smoothstep(4.6, INTRO.dustOut, t)),
       };
       if (!this.handoffDone && t >= INTRO.handoff) {
         this.handoffDone = true;
@@ -560,21 +610,27 @@ export class Experience {
       if (t >= INTRO.done) this.finishIntro(true);
     }
 
-    // --- objetos sólidos
+    // --- objetos sólidos (os necessários na transição são sempre encaixados: a matéria usa as matrizes deles)
     let focus: { c: THREE.Vector3; r: number; drama: number } | null = null;
     for (const [id, o] of this.solids) {
       const dissolve = inIntro ? 1 : dissolveFor(HOME[id], s);
-      const on = needed.solids.has(id) && dissolve < 0.999;
+      const need = !inIntro && needed.solids.has(id);
+      const on = need && dissolve < 0.999;
       o.pivot.visible = on;
       o.dz.uDissolve.value = dissolve;
-      if (!on) continue;
+      if (!need) continue;
       const rect = this.stageRect(HOME[id]) ?? fallbackRect(vp);
       const fit = o.fitMode === 'sphere' ? fitSphereToRect(o.radius, rect, vp, CAM) : fitPointsToRect(o.hull, rect, vp, CAM);
-      o.pivot.position.set(fit.position.x, fit.position.y, fit.position.z);
+      const wpp = worldPerPx(fit.position.z, vp, CAM);
+      o.pivot.position.set(fit.position.x + fw.x * 0.015 * rect.w * wpp, fit.position.y + fw.y * 0.015 * rect.h * wpp, fit.position.z);
       o.pivot.scale.setScalar(fit.scale);
+      o.pivot.rotation.set(fw.pitch, fw.yaw, 0);
       o.update(dt, this.time, reduced);
+      this.applyParallax(o);
+      this.fitScale.set(id, fit.scale);
       o.dz.uDzCenter.value.copy(o.pivot.position);
       o.dz.uDzInvR.value = 1 / Math.max(1e-3, o.radius * fit.scale);
+      if (on) this.applyFinish(o, finishFor(HOME[id], s));
       if (!focus || dissolve < 0.5) focus = { c: o.pivot.position.clone(), r: o.radius * fit.scale, drama: 0.35 };
     }
     if (!focus || (this.logoMesh.visible && logoDissolveV < 0.5)) {
@@ -586,7 +642,7 @@ export class Experience {
     this.rig.aim(focus.c, focus.r, THREE.MathUtils.clamp(ry * 0.3, -0.14, 0.14) + drift, focus.drama);
     this.ribbonShared.uKeyDir.value.copy(this.rig.key.position).sub(this.rig.key.target.position).normalize().transformDirection(this.camera.matrixWorldInverse);
 
-    // --- poeira: matéria de transição
+    // --- matrizes e matéria
     this.world.updateMatrixWorld(true);
     this.camera.updateMatrixWorld(true);
     this.dust.setMatrix('logo', this.logoMesh.matrixWorld);
@@ -595,18 +651,176 @@ export class Experience {
     const visH = 2 * CAM.z * Math.tan((CAM.fov * Math.PI) / 360);
     this.cloudM.compose(new THREE.Vector3(0, 0, -1), new THREE.Quaternion(), new THREE.Vector3(visH * (vp.w / vp.h) * 1.15, visH * 1.1, 4));
     this.dust.setMatrix('cloud', this.cloudM);
+
+    this.logoDz.uDzInv.value.copy(this.logoMesh.matrixWorld).invert();
+    this.matter.setPlacement('logo', { matrix: this.logoMesh.matrixWorld, radius: LOGO_W * 0.6 * scale, seed: this.logoDz.uDzSeed.value, noiseK: this.logoDz.uDzNoiseK.value });
+    for (const [id, o] of this.solids) {
+      o.dz.uDzInv.value.copy(o.group.matrixWorld).invert();
+      this.matter.setPlacement(id, { matrix: o.group.matrixWorld, radius: o.radius * (this.fitScale.get(id) ?? 1), seed: o.dz.uDzSeed.value, noiseK: o.dz.uDzNoiseK.value });
+    }
+    this.matter.setPlacement('cloud', { matrix: this.cloudM, radius: visH * 0.4, seed: 0, noiseK: 1 });
+    this.keyWorld.copy(this.rig.key.position).sub(this.rig.key.target.position).normalize();
+    this.matter.setLight(this.keyWorld);
+    if (inIntro) {
+      this.matter.points.visible = false;
+      this.matter.setHover(null);
+    } else {
+      this.matter.update(s, this.time, this.dpr, reduced);
+      this.updateHover(dt, s);
+    }
+
+    // --- poeira: véu discreto
     const du = this.dust.material.uniforms;
     du.uTime.value = this.time;
     du.uReduced.value = reduced ? 1 : 0;
     du.uSpin.value = this.time * 0.55;
-    if (dustMixIntro) {
-      this.dust.setPair('vortex', 'logo', dustMixIntro.mix);
-      this.dust.setAlpha(dustMixIntro.alpha);
+    if (dustIntro) {
+      this.dust.setPair('vortex', 'vortex', 0);
+      this.dust.setAlpha(dustIntro.alpha);
     } else {
       const pair = dustPair(s);
       this.dust.setPair(pair.from, pair.to, pair.mix);
       this.dust.setAlpha(dustAlpha(s) * (reduced ? 0.6 : 1));
     }
+  }
+
+  /* ------------------------------------------------------------------------------ acabamento */
+
+  /** "Acabar": o reflexo do ambiente do objeto acompanha a solidez (sombras já seguem a máscara). */
+  private applyFinish(o: SolidLike, k: number) {
+    o.group.traverse((c) => {
+      const m = (c as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+      if (!m || !(m as THREE.MeshStandardMaterial).isMeshStandardMaterial) return;
+      const base = (m.userData.envBase ??= m.envMapIntensity);
+      m.envMapIntensity = base * (0.25 + 0.75 * k);
+    });
+  }
+
+  /* ------------------------------------------------------------------------------ interação */
+
+  private keyWorld = new THREE.Vector3();
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    this.ptr.x = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+    this.ptr.y = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
+    this.ptr.inside = true;
+    this.ptr.moved = true;
+  };
+
+  private onPointerLeave = () => {
+    this.ptr.inside = false;
+    this.ptr.moved = false;
+  };
+
+  private onPointerDown = (e: PointerEvent) => {
+    if (e.pointerType !== 'touch' || this.opts.reducedMotion) return;
+    this.ptr.tapX = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+    this.ptr.tapY = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
+    this.ptr.tap = true;
+    this.dirty = true;
+  };
+
+  private interacting() {
+    return this.ptr.inside || this.hv.lin > 0 || this.hv.pulse >= 0 || Math.abs(this.follow.yaw) + Math.abs(this.follow.pitch) > 1e-4;
+  }
+
+  /** Seguir o mouse: rotação e translação-alvo amortecidas (lambda 3,5/s), com limites rígidos. */
+  private updateFollow(dt: number, inIntro: boolean) {
+    const f = this.follow;
+    const on = this.fine && !inIntro && this.ptr.inside;
+    const tx = on ? THREE.MathUtils.clamp(this.ptr.x, -1, 1) : 0;
+    const ty = on ? THREE.MathUtils.clamp(this.ptr.y, -1, 1) : 0;
+    const k = 1 - Math.exp(-dt * 3.5);
+    f.cx += (tx - f.cx) * k;
+    f.cy += (ty - f.cy) * k;
+    f.yaw = THREE.MathUtils.clamp(f.cx * 0.14, -0.14, 0.14);
+    f.pitch = THREE.MathUtils.clamp(-f.cy * 0.09, -0.09, 0.09);
+    f.x = f.cx;
+    f.y = f.cy;
+  }
+
+  /** Parallax interno: cada subparte desloca depth × 0,04 × raio na direção do cursor. Sem `parts`, o grupo é uma parte (depth 0). */
+  private applyParallax(o: SolidLike) {
+    const parts = o.parts;
+    if (!parts?.length) return;
+    const fw = this.follow;
+    for (const p of parts) {
+      const ud = p.object.userData as { base?: THREE.Vector3 };
+      const base = (ud.base ??= p.object.position.clone());
+      const d = p.depth * 0.04 * o.radius;
+      p.object.position.set(base.x + fw.cx * d, base.y + fw.cy * d, base.z);
+    }
+  }
+
+  private hitMeshesOf(o: SolidLike): THREE.Object3D[] {
+    if (o.hitMeshes?.length) return o.hitMeshes;
+    const out: THREE.Object3D[] = [];
+    o.group.traverse((c) => { if ((c as THREE.Mesh).isMesh) out.push(c); });
+    return out;
+  }
+
+  private raycastLocal(o: SolidLike, nx: number, ny: number): THREE.Vector3 | null {
+    this.ray.setFromCamera(new THREE.Vector2(nx, ny), this.camera);
+    const hit = this.ray.intersectObjects(this.hitMeshesOf(o), false)[0];
+    return hit ? o.group.worldToLocal(hit.point.clone()) : null;
+  }
+
+  /**
+   * Fragmentação localizada: raycast (≤ 1 por frame, só com o ponteiro movido) contra o objeto do platô ativo; a
+   * região (≈ 0,16 × raio) segue o ponto por amortecimento; a malha é descartada dentro dela e as partículas das
+   * amostras ali ficam visíveis e se deslocam pela normal. Toque: pulso (0,25 s sobe, 0,4 s segura, 1,2 s volta).
+   */
+  private updateHover(dt: number, s: number) {
+    const hv = this.hv;
+    const reduced = this.opts.reducedMotion;
+    const n = Math.round(s);
+    const idle = !reduced && Math.abs(s - n) < 0.012 && this.stateTarget === s;
+    let id: Exclude<ObjectId, 'logo'> | null = null;
+    if (idle) for (const [k, v] of Object.entries(HOME)) if (v === n) id = k as Exclude<ObjectId, 'logo'>;
+    if (hv.id !== id) {
+      // troca de objeto ou início de transição: nada fica para trás
+      if (hv.id) { const old = this.solids.get(hv.id); if (old) old.dz.uDzHover.value.w = 0; }
+      hv.id = id;
+      hv.lin = 0;
+      hv.pulse = -1;
+      hv.has = false;
+      hv.want = false;
+    }
+    const o = id ? this.solids.get(id) : undefined;
+    if (!o || !id) { this.matter.setHover(null); return; }
+
+    if (this.fine && this.ptr.moved) {
+      this.ptr.moved = false;
+      const p = this.ptr.inside ? this.raycastLocal(o, this.ptr.x, this.ptr.y) : null;
+      hv.want = !!p;
+      if (p) {
+        hv.target.copy(p);
+        if (hv.lin <= 0 || !hv.has) hv.c.copy(p);
+        hv.has = true;
+      }
+    } else if (this.fine && !this.ptr.inside) hv.want = false;
+    if (this.ptr.tap) {
+      this.ptr.tap = false;
+      const p = this.raycastLocal(o, this.ptr.tapX, this.ptr.tapY);
+      if (p) { hv.pulse = 0; hv.c.copy(p); hv.target.copy(p); hv.has = true; }
+    }
+
+    hv.lin = THREE.MathUtils.clamp(hv.lin + dt * (hv.want ? 1 / 0.35 : -1 / 0.9), 0, 1);
+    hv.c.lerp(hv.target, 1 - Math.exp(-dt * 9));
+    let pulse = 0;
+    if (hv.pulse >= 0) {
+      hv.pulse += dt;
+      const t = hv.pulse;
+      pulse = t < 0.25 ? smoothstep(0, 0.25, t) : t < 0.65 ? 1 : 1 - smoothstep(0, 1.2, t - 0.65);
+      if (t > 1.85) hv.pulse = -1;
+    }
+    const S = Math.max(smoothstep(0, 1, hv.lin), pulse);
+    const R = 0.16 * o.radius;
+    o.dz.uDzHover.value.set(hv.c.x, hv.c.y, hv.c.z, S);
+    o.dz.uDzHoverR.value = R;
+    this.matter.setHover({ formation: id, center: hv.c, radius: R, strength: S, amp: R * 0.9 });
+    if (S > 0 || hv.lin > 0) this.dirty = true;
   }
 
   private updateClosingReveal(on: boolean) {
@@ -623,7 +837,12 @@ export class Experience {
     this.stop();
     window.removeEventListener('resize', this.resize);
     document.removeEventListener('visibilitychange', this.onVisibility);
-    this.ribbons?.dispose();
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerdown', this.onPointerDown);
+    document.documentElement.removeEventListener('pointerleave', this.onPointerLeave);
+    window.removeEventListener('blur', this.onPointerLeave);
+    this.disposeIntro();
+    this.matter.dispose();
     this.dust.dispose();
     for (const o of this.solids.values()) o.dispose();
     this.logoGeo.dispose();
@@ -676,6 +895,26 @@ export class Experience {
         self.introClock = t;
         self.advance(0);
         self.renderer.render(self.scene, self.camera);
+      },
+      seek(st) {
+        self.paused = true;
+        self.stateTarget = st;
+        self.spring.x = st; self.spring.v = 0;
+        self.dirty = true;
+        self.advance(0);
+        self.renderer.render(self.scene, self.camera);
+      },
+      step(dt) {
+        self.advance(dt);
+        self.renderer.render(self.scene, self.camera);
+      },
+      freezeTime(on) { self.timeFrozen = on; },
+      matterVisible(st) { return self.matter.visibleCount(st); },
+      matterInfo() {
+        return {
+          particles: self.matter.count, mainVisible: self.matter.points.visible, hoverVisible: self.matter.hoverPoints.visible,
+          introParticles: self.introMatter?.count ?? 0, calls: self.renderer.info.render.calls,
+        };
       },
       introRestart() {
         self.startIntro();

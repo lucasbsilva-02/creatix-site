@@ -72,8 +72,8 @@ function supportsWebGL2(): boolean {
 
 /* ------------------------------------------------------------------ abertura */
 
-/** O 3D tem 1,5 s para começar; depois disso a abertura curta em DOM assume. */
-const LOAD_BUDGET_MS = 1500;
+/** O 3D tem 2,0 s para começar (PLAN-v4 §3); depois disso a abertura curta em DOM assume. */
+const LOAD_BUDGET_MS = 2000;
 /** Duração da abertura curta de fallback. */
 const FALLBACK_INTRO_MS = 1200;
 /** Duração da abertura com movimento reduzido. */
@@ -160,6 +160,8 @@ export interface SceneBridge {
   /** recalcular âncoras (resize / mudança de layout) */
   measure(): void;
   getExperience(): Experience | null;
+  /** (testes) rolagem em que o estado contínuo vale `s`, pela inversa de stateFromScroll */
+  scrollForState?(s: number): number;
 }
 
 let highlight = -1;
@@ -176,7 +178,7 @@ export function initScene(opts: { onIntroEnd: () => void }): SceneBridge {
     window.addEventListener('wheel', onIntroInput, { passive: true });
     window.addEventListener('touchstart', onIntroInput, { passive: true });
     window.addEventListener('keydown', onIntroInput);
-    // O 3D precisa começar em 1,5 s. Senão: logo oficial em DOM, wordmark revelado, interface em 1,2 s,
+    // O 3D precisa começar em 2,0 s. Senão: logo oficial em DOM, wordmark revelado, interface em 1,2 s,
     // e a cena assume depois, direto no estado em que a página estiver.
     fallbackTimer = window.setTimeout(() => {
       if (!sceneStarted && !introEnded) domIntro(FALLBACK_INTRO_MS);
@@ -202,5 +204,14 @@ export function initScene(opts: { onIntroEnd: () => void }): SceneBridge {
     },
     measure: measureAnchors,
     getExperience: () => experience,
+    scrollForState: (s) => {
+      const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      let lo = 0, hi = max;
+      for (let i = 0; i < 40; i++) {
+        const mid = (lo + hi) / 2;
+        if (stateFromScroll(mid, anchors) < s) lo = mid; else hi = mid;
+      }
+      return (lo + hi) / 2;
+    },
   };
 }
