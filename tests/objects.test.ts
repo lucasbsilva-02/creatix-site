@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { buildSolid, drawCalls, QUALITY, triangleCount } from '../src/three/objects';
 import type { SceneColors } from '../src/three/lighting';
+import { buildModelos, linkPoseB, linkSD, LINK_D } from '../src/three/objects/modelos';
 
 const IDS = ['software', 'ia', 'sites', 'produtos', 'processo', 'modelos'] as const;
 const TIERS = ['high', 'mobile', 'low'] as const;
@@ -112,5 +113,57 @@ describe('objetos de produto (B2): contrato SolidObject', () => {
       });
       o.dispose();
     }
+  });
+});
+
+describe('elos (modelos): conexão só pela geometria', () => {
+  const built = buildModelos(QUALITY.high);
+  const posOf = (g: THREE.BufferGeometry) => g.getAttribute('position') as THREE.BufferAttribute;
+  const [pa, pb] = built.pieces;
+  const toA = new THREE.Matrix4().makeTranslation(LINK_D / 2, 0, 0); // mundo -> local do elo A
+  const bFinal = new THREE.Matrix4().makeTranslation(LINK_D / 2, 0, 0).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
+  const minClearance = (p: number) => {
+    const pose = linkPoseB(p);
+    const v = new THREE.Vector3();
+    let m = Infinity;
+    // vértices de B (na pose atual) contra o sólido de A
+    const mB = pose.clone();
+    for (let i = 0; i < posOf(pb.geo).count; i++) {
+      v.fromBufferAttribute(posOf(pb.geo), i).applyMatrix4(mB).applyMatrix4(toA);
+      m = Math.min(m, linkSD(v.x, v.y, v.z));
+    }
+    // vértices de A contra o sólido de B (no referencial local de B)
+    const toB = bFinal.clone().invert().multiply(pose.clone().invert());
+    for (let i = 0; i < posOf(pa.geo).count; i++) {
+      v.fromBufferAttribute(posOf(pa.geo), i).applyMatrix4(toB);
+      m = Math.min(m, linkSD(v.x, v.y, v.z));
+    }
+    return m;
+  };
+
+  it('sem pinos nem peças extras: só duas malhas (A e B), cada uma com um material', () => {
+    expect(built.pieces.length).toBe(2);
+    expect(built.pieces.map((p) => p.mat)).toEqual(['ceramic', 'anod']);
+  });
+
+  it('repouso (p = 1): sem interpenetração e com folga positiva', () => {
+    expect(minClearance(1)).toBeGreaterThan(0.01);
+  });
+
+  it('trajetória da aproximação (p de 0 a 1): sem interpenetração em nenhum passo', () => {
+    for (let k = 0; k <= 60; k++) expect(minClearance(k / 60)).toBeGreaterThan(0.005);
+  });
+
+  it('setProgress existe, suaviza e termina em 1 por padrão', () => {
+    const o = buildSolid('modelos', QUALITY.high, false);
+    expect(typeof o.setProgress).toBe('function');
+    o.setProgress!(0, true);
+    o.update(0.016, 0, false);
+    const b = o.parts.find((p) => p.object.name === 'part:b')!.object.children[0] as THREE.Group;
+    expect(b.matrix.elements[0]).toBeLessThan(0.1); // girado ~90°
+    o.setProgress!(1);
+    for (let i = 0; i < 200; i++) o.update(0.05, i, false);
+    expect(b.matrix.elements[0]).toBeGreaterThan(0.999);
+    o.dispose();
   });
 });

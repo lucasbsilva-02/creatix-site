@@ -77,70 +77,93 @@ export function readSceneColors(): SceneColors {
 }
 
 export interface RigOptions {
-  /** 0 = sem sombras; senão resolução do mapa */
+  /** 0 = sem sombras; senão resolução pedida do mapa (o high, 1024 ou mais, sobe para 2048) */
   shadowSize: number;
 }
 
+/** Intensidade do ambiente (reflexos de estúdio): baixa no escuro, um pouco maior no claro (PLAN-v5 §6). */
+export const ENV_INTENSITY = { dark: 0.28, light: 0.38 } as const;
+
+const WHITE = new THREE.Color(1, 1, 1);
+
 /**
- * Luzes compartilhadas por todos os objetos: key (sombra), rim por trás, fill quente de baixo à direita
- * e hemisfério baixo. Todas em tons quentes/rosados (nunca azul). Sem plano de chão.
+ * Luzes compartilhadas por todos os objetos (PLAN-v5 §6): key direcional com sombra definida, fill baixo para dar
+ * contraste, rim seletivo (só silhueta; o renderer é transparente e o fundo é CSS, então nada ilumina o fundo) e um
+ * hemisfério mínimo. Key e fill dessaturados em direção ao branco para o metal ler como metal. Sem plano de chão.
  */
 export class LightRig {
   readonly group = new THREE.Group();
-  readonly key = new THREE.SpotLight(0xffffff, 2.6, 0, 0.3, 0.7, 0);
-  readonly rim = new THREE.DirectionalLight(0xffffff, 1.7);
-  readonly fill = new THREE.DirectionalLight(0xffffff, 0.4);
-  readonly hemi = new THREE.HemisphereLight(0xffffff, 0xffffff, 0.12);
+  readonly key = new THREE.SpotLight(0xffffff, 5.2, 0, 0.3, 0.35, 0);
+  readonly rim = new THREE.DirectionalLight(0xffffff, 1.5);
+  readonly fill = new THREE.DirectionalLight(0xffffff, 0.1);
+  readonly hemi = new THREE.HemisphereLight(0xffffff, 0xffffff, 0.025);
+  /** intensidade do ambiente do tema atual; aplicada à cena antes de cada desenho (ver ensureEnvironment) */
+  envIntensity: number = ENV_INTENSITY.dark;
   private keyDir = new THREE.Vector3();
 
   constructor(opts: RigOptions) {
     this.group.add(this.key, this.key.target, this.rim, this.rim.target, this.fill, this.fill.target, this.hemi);
     if (opts.shadowSize > 0) {
+      const size = opts.shadowSize >= 1024 ? 2048 : opts.shadowSize;
       this.key.castShadow = true;
-      this.key.shadow.mapSize.set(opts.shadowSize, opts.shadowSize);
-      this.key.shadow.radius = 2.5;
+      this.key.shadow.mapSize.set(size, size);
+      this.key.shadow.radius = size >= 2048 ? 1.2 : 1.6;
     }
+    // O ambiente da cena é definido por quem a monta (Experience); esta sonda sem pixels roda antes dos objetos
+    // (renderOrder muito negativo) e fixa scene.environmentIntensity no valor do tema, sem depender do dono da cena.
+    const probe = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false }));
+    probe.geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0], 3));
+    probe.frustumCulled = false;
+    probe.renderOrder = -1000;
+    probe.name = 'env-probe';
+    probe.onBeforeRender = (_r, scene) => { scene.environmentIntensity = this.envIntensity; };
+    this.group.add(probe);
   }
 
   setColors(c: SceneColors) {
-    this.key.color.copy(c.key);
-    this.rim.color.copy(c.rim);
-    this.fill.color.copy(c.fill);
-    this.hemi.color.copy(c.fill).lerp(c.key, 0.35);
-    this.hemi.groundColor.copy(c.object2).multiplyScalar(0.35);
-    // esquema claro: o fundo reflete mais luz, então a luz ambiente sobe um pouco e o rim desce
     const light = c.scheme === 'light';
-    this.hemi.intensity = light ? 0.24 : 0.12;
-    this.rim.intensity = light ? 1.2 : 1.7;
+    // dessatura em direção ao branco: key bem pouco tingida, fill um pouco mais; o rim mantém a cor do tema
+    this.key.color.copy(c.key).lerp(WHITE, 0.4);
+    this.rim.color.copy(c.rim).lerp(WHITE, 0.2);
+    this.fill.color.copy(c.fill).lerp(WHITE, 0.45);
+    this.hemi.color.copy(c.fill).lerp(c.key, 0.35).lerp(WHITE, 0.4);
+    this.hemi.groundColor.copy(c.object2).multiplyScalar(0.3);
+    // esquema claro: o fundo reflete mais luz, então a luz ambiente sobe um pouco e o rim desce
+    this.hemi.intensity = light ? 0.1 : 0.025;
+    this.fill.intensity = light ? 0.2 : 0.1;
+    this.key.intensity = light ? 4.2 : 5.2;
+    this.rim.intensity = light ? 1.0 : 1.5;
+    this.envIntensity = light ? ENV_INTENSITY.light : ENV_INTENSITY.dark;
   }
 
   /**
    * Posiciona as luzes em torno de um objeto (centro `c`, raio `r`).
-   * `az` desloca a key lateralmente (rad); a elevação é de ~35°. `drama` (0–1) fecha o cone da key:
+   * `az` desloca a key lateralmente (rad); a elevação é de ~38°. `drama` (0–1) fecha o cone da key:
    * 1 = poça de luz com queda forte (logo em volume), 0 = luz larga e uniforme (objetos sólidos).
    */
   aim(c: THREE.Vector3, r: number, az: number, drama = 0.5) {
-    const el = (35 * Math.PI) / 180;
+    const el = (38 * Math.PI) / 180;
     const a = -0.62 + az; // luz vinda de cima à esquerda, na frente
     this.keyDir.set(Math.sin(a) * Math.cos(el), Math.sin(el), Math.cos(a) * Math.cos(el));
     const dist = r * 6;
     this.key.position.copy(c).addScaledVector(this.keyDir, dist);
     // o eixo do cone aponta um pouco acima/à esquerda do centro: a queda de luz atravessa o objeto
     this.key.target.position.set(c.x - r * 0.28 * drama, c.y + r * 0.2 * drama, c.z);
-    this.key.angle = Math.atan((r * (1.55 - 0.38 * drama)) / dist);
-    this.key.penumbra = 0.55 + 0.4 * drama;
-    // rim: atrás e à direita, estreito e forte
-    this.rim.position.set(c.x + r * 4.2, c.y + r * 1.6, c.z - r * 5);
+    // cone mais fechado (mais direcional) e com penumbra curta: borda de luz e sombra mais nítidas
+    this.key.angle = Math.atan((r * (1.3 - 0.3 * drama)) / dist);
+    this.key.penumbra = 0.3 + 0.35 * drama;
+    // rim: bem atrás e ao lado, quase rasante: só pega a silhueta voltada para trás/direita
+    this.rim.position.set(c.x + r * 5, c.y + r * 1.2, c.z - r * 3.6);
     this.rim.target.position.copy(c);
-    // fill: à frente, à direita e abaixo
+    // fill: à frente, à direita e abaixo, fraco
     this.fill.position.set(c.x + r * 3.2, c.y - r * 2.6, c.z + r * 4.5);
     this.fill.target.position.copy(c);
     const sh = this.key.shadow.camera;
-    sh.near = dist - r * 2.2;
-    sh.far = dist + r * 2.6;
+    sh.near = dist - r * 1.9;
+    sh.far = dist + r * 2.2;
     sh.updateProjectionMatrix();
-    this.key.shadow.bias = -0.0003;
-    this.key.shadow.normalBias = r * 0.01;
+    this.key.shadow.bias = -0.00025;
+    this.key.shadow.normalBias = r * 0.008;
   }
 }
 
