@@ -4,11 +4,11 @@ import {
   type CamParams, type Rect, type Viewport,
 } from '../src/three/fit';
 import {
-  dissolveFor, dustAlpha, dustPair, finishFor, FORMATIONS, logoDissolve, logoVolume, PHASE, solidArriving, solidLeaving,
-  STATE_COUNT, STATE_FORMATION, STATE_OBJECT, stateFromScroll, stepSpring, transitionAt, type Anchor,
+  BUILD, bezier2, dissolveFor, dustAlpha, dustPair, easeInOutSine, finishFor, FORMATIONS, FRONT_FULL, frontArriving, frontFor, frontLeaving,
+  logoDissolve, logoFront, logoPath, logoProgress, logoVolume, PLANS, STATE_COUNT, STATE_FORMATION, STATE_OBJECT, stateFromScroll, stepSpring, transitionAt, type Anchor,
 } from '../src/three/scrollState';
-import { buildRankVolume, sampleSurface } from '../src/three/sampling';
-import { cloudSet, MATTER_COUNT, MATTER_FORMATIONS } from '../src/three/matter';
+import { buildRankVolume, orderByHeight, sampleSurface } from '../src/three/sampling';
+import { MATTER_COMBOS, MATTER_COUNT, MATTER_FORMATIONS } from '../src/three/matter';
 import { buildRibbonPath, headParam, PATH_SAMPLES, ribbonSpecs, writeTime } from '../src/three/ribbon';
 import { INTRO, gradientAt, introSolid } from '../src/three/intro';
 import * as THREE from 'three';
@@ -110,15 +110,9 @@ describe('stateFromScroll (12 estados)', () => {
 });
 
 describe('poeira', () => {
-  it('~0 nos platôs 1, 3-8 e 11', () => {
-    for (const s of [1, 3, 4, 5, 6, 7, 8, 11]) expect(dustAlpha(s)).toBeLessThan(0.01);
-  });
-  it('visível nos estados de nuvem 2 e 9 e no pico das transições', () => {
-    expect(dustAlpha(2)).toBeGreaterThan(0.2);
-    expect(dustAlpha(9)).toBeGreaterThan(0.2);
-    expect(dustAlpha(3.5)).toBeGreaterThan(0.2);
-    // a matéria carrega a transformação: a poeira é bem mais discreta que na v3 (pico 0,85)
-    expect(dustAlpha(3.5)).toBeLessThan(0.4);
+  it('v5: nenhuma poeira em lugar algum (statement limpo, sem véu nas transições)', () => {
+    for (let s = 0; s <= 11; s += 0.05) expect(dustAlpha(s)).toBe(0);
+    for (const st of [2, 9]) expect(dustAlpha(st)).toBe(0);
   });
   it('contagens por tier', () => {
     expect(DUST_COUNT).toEqual({ high: 14000, mobile: 6000, low: 3000 });
@@ -142,10 +136,59 @@ describe('logo e entrega plana', () => {
     expect(logoDissolve(11)).toBe(0);
   });
   it('estado 1 tem volume e a logo some antes do estado 3', () => {
-    expect(logoVolume(1)).toBeGreaterThan(0.95);
+    expect(logoVolume(1)).toBeGreaterThan(0.99);
     expect(logoDissolve(1)).toBe(0);
     expect(logoDissolve(3)).toBe(1);
     expect(dissolveFor(3, 3)).toBe(0);
+  });
+  it('logo 0→1: um único p (easeInOutSine) por todo o vão, monotônico, sem platô', () => {
+    expect(logoProgress(0)).toBe(0);
+    expect(logoProgress(1)).toBeCloseTo(1, 12);
+    expect(logoProgress(0.5)).toBeCloseTo(0.5, 12);
+    expect(easeInOutSine(0.25)).toBeCloseTo(0.1464466, 6);
+    let prev = -1;
+    for (let i = 0; i <= 100; i++) {
+      const v = logoProgress(i / 100);
+      expect(v).toBeGreaterThan(prev - 1e-12);
+      prev = v;
+    }
+    // volume = p (não é mais comprimido em 8%–60% do vão)
+    for (const x of [0.1, 0.3, 0.7, 0.9]) expect(logoVolume(x)).toBeCloseTo(logoProgress(x), 12);
+    expect(logoProgress(0.3)).toBeLessThan(0.3);
+    expect(logoProgress(0.9)).toBeGreaterThan(0.9);
+  });
+  it('a rolagem do vão 0→1 é linear no estado (sem platô que comprima a logo)', () => {
+    const an: Anchor[] = [{ state: 0, scroll: 0 }, { state: 1, scroll: 1200 }, { state: 2, scroll: 2200 }];
+    for (const f of [0.02, 0.1, 0.37, 0.8]) expect(stateFromScroll(1200 * f, an)).toBeCloseTo(f, 9);
+    // o vão 1→2 mantém o platô
+    expect(stateFromScroll(1200 + 60, an)).toBeLessThan(1.01);
+  });
+  it('trajetória da logo: bezier que começa e termina nos extremos, suave (sem reta) e robusta à distância', () => {
+    const a = { x: 0, y: 0 }, b = { x: 4, y: -6 };
+    for (const k of [0.4, 1, 3]) {
+      const bb = { x: b.x * k, y: b.y * k };
+      expect(logoPath(a, bb, 0)).toEqual(a);
+      const e = logoPath(a, bb, 1);
+      expect(e.x).toBeCloseTo(bb.x, 9);
+      expect(e.y).toBeCloseTo(bb.y, 9);
+      // curva de verdade: o ponto médio sai da reta entre as pontas
+      const m = logoPath(a, bb, 0.5), line = { x: bb.x / 2, y: bb.y / 2 };
+      expect(Math.hypot(m.x - line.x, m.y - line.y)).toBeGreaterThan(0.05 * Math.hypot(bb.x, bb.y));
+    }
+    expect(bezier2(a, a, b, b, 0.5).x).toBeCloseTo(2, 9);
+  });
+  it('deslocamento por passo de scroll da logo: máx ≤ 2,5× a mediana (modelo, sem os extremos suaves)', () => {
+    const a = { x: 0, y: 0 }, b = { x: 5, y: -7 };
+    const steps = 120;
+    const d: number[] = [];
+    let prev = logoPath(a, b, logoProgress(0));
+    for (let i = 1; i <= steps; i++) {
+      const q = logoPath(a, b, logoProgress(i / steps));
+      d.push(Math.hypot(q.x - prev.x, q.y - prev.y));
+      prev = q;
+    }
+    const med = [...d].sort((x, y) => x - y)[Math.floor(d.length / 2)];
+    expect(Math.max(...d)).toBeLessThanOrEqual(2.5 * med);
   });
   it('geometria da logo é construída com topologia idêntica A/B e dentro da largura', () => {
     const g = buildLogoGeometry({ bevelSegments: 2, tolerance: 0.2 });
@@ -194,13 +237,13 @@ describe('formações', () => {
 });
 
 describe('plateau e mola (v4)', () => {
-  const anchors: Anchor[] = [{ state: 0, scroll: 0 }, { state: 1, scroll: 1000 }];
+  const anchors: Anchor[] = [{ state: 1, scroll: 0 }, { state: 2, scroll: 1000 }];
   it('platô em smoothstep(0.08, 0.92): ~0 e ~1 nas pontas, meio no meio', () => {
-    expect(stateFromScroll(60, anchors)).toBeLessThan(0.01);
-    expect(stateFromScroll(940, anchors)).toBeGreaterThan(0.99);
-    expect(stateFromScroll(500, anchors)).toBeCloseTo(0.5, 6);
+    expect(stateFromScroll(60, anchors) - 1).toBeLessThan(0.01);
+    expect(stateFromScroll(940, anchors) - 1).toBeGreaterThan(0.99);
+    expect(stateFromScroll(500, anchors) - 1).toBeCloseTo(0.5, 6);
     // a transformação ocupa 84% do vão (v3: 76%)
-    expect(stateFromScroll(100, anchors)).toBeGreaterThan(0.001);
+    expect(stateFromScroll(100, anchors) - 1).toBeGreaterThan(0.001);
   });
   it('mola criticamente amortecida: sem overshoot e meia-vida ≈ 0,18 s', () => {
     const sp = { x: 0, v: 0 };
@@ -227,45 +270,84 @@ describe('plateau e mola (v4)', () => {
   });
 });
 
-describe('fases da transição (v4)', () => {
-  it('janelas do PLAN-v4 §3', () => {
-    expect(PHASE.release).toEqual([0, 0.3]);
-    expect(PHASE.migrate).toEqual([0.25, 0.55]);
-    expect(PHASE.contour).toEqual([0.5, 0.7]);
-    expect(PHASE.fill).toEqual([0.62, 0.85]);
-    expect(PHASE.solidify).toEqual([0.8, 0.95]);
-    expect(PHASE.finish).toEqual([0.9, 1]);
+describe('matéria v5: frentes de construção', () => {
+  it('constantes do PLAN-v5 §4', () => {
+    expect(BUILD.rise).toBeCloseTo(0.85, 9);
+    expect(BUILD.jitter).toBeCloseTo(0.15, 9);
+    expect(BUILD.band).toBeGreaterThanOrEqual(0.04);
+    expect(BUILD.band).toBeLessThanOrEqual(0.06);
   });
-  it('malha que sai some na fase soltar; a que chega solidifica depois do preenchimento', () => {
-    expect(solidLeaving(0)).toBe(1);
-    expect(solidLeaving(0.3)).toBe(0);
-    expect(solidArriving(0.79)).toBe(0);
-    expect(solidArriving(0.95)).toBe(1);
+  it('estado 3: chegada a partir de s ≈ 2,4, frente de 2,5 a 3,0 (o platô começa em 3)', () => {
+    const w = PLANS[2].arrive;
+    expect(w[0]).toBeGreaterThanOrEqual(0.35);
+    expect(w[0]).toBeLessThanOrEqual(0.4);
+    expect(w[1]).toBe(1);
+    expect(frontFor(3, 2.4)).toBe(0);
+    expect(frontFor(3, 2.49)).toBeLessThan(0.03);
+    expect(frontFor(3, 3)).toBe(FRONT_FULL);
+    expect(frontFor(3, 2.75)).toBeGreaterThan(0.2);
+    expect(frontFor(3, 2.75)).toBeLessThan(0.8);
+  });
+  it('frente chegando sobe e saindo desce (monotônicas), e todo objeto está inteiro no seu platô', () => {
     for (const home of [3, 4, 5, 6, 7, 8]) {
-      expect(dissolveFor(home, home)).toBe(0);
-      expect(dissolveFor(home, home + 0.4)).toBe(1);
-      expect(dissolveFor(home, home - 0.4)).toBe(1);
-      expect(dissolveFor(home, home - 1)).toBe(1);
-      // contínua e monotônica na saída e na chegada
-      let prev = 0;
-      for (let i = 0; i <= 40; i++) {
-        const v = dissolveFor(home, home + i / 40);
-        expect(v).toBeGreaterThanOrEqual(prev - 1e-9);
-        prev = v;
-      }
-      prev = 1;
-      for (let i = 0; i <= 40; i++) {
-        const v = dissolveFor(home, home - 1 + i / 40);
-        expect(v).toBeLessThanOrEqual(prev + 1e-9);
-        prev = v;
-      }
+      expect(frontFor(home, home)).toBe(FRONT_FULL);
+      expect(frontFor(home, home + 0.5)).toBe(0);
+      expect(frontFor(home, home - 1)).toBe(0);
+      let prev = -1;
+      for (let i = 0; i <= 60; i++) { const v = frontFor(home, home - 1 + i / 60); expect(v).toBeGreaterThanOrEqual(prev - 1e-9); prev = v; }
+      prev = 99;
+      for (let i = 0; i <= 60; i++) { const v = frontFor(home, home + i / 60); expect(v).toBeLessThanOrEqual(prev + 1e-9); prev = v; }
     }
   });
-  it('acabamento (env/sombras) segue a solidez', () => {
+  it('reversível: a frente é função pura de s (ida e volta dão o mesmo valor)', () => {
+    for (const s of [2.41, 2.6, 2.99, 3.1, 3.3, 4.2]) expect(frontFor(3, s)).toBe(frontFor(3, s));
+    const up = frontArriving(0.7, PLANS[2].arrive), down = frontArriving(0.7, PLANS[2].arrive);
+    expect(up).toBe(down);
+  });
+  it('as partículas saem antes da malha de A sumir por inteiro e chegam antes da malha de B cobri-las', () => {
+    // altura h: sai no instante em que a frente descendente passa por h; chega antes da frente ascendente cobrir h
+    const L = PLANS[3].leave, R = PLANS[3].arrive;
+    for (const h of [0, 0.25, 0.5, 0.75, 1]) {
+      const tFree = L[0] + (L[1] - L[0]) * (1 - h / FRONT_FULL) * BUILD.rise;
+      expect(frontLeaving(tFree + 1e-6, L)).toBeLessThanOrEqual(h + 1e-3);
+      const tLand = R[0] + (R[1] - R[0]) * ((h / FRONT_FULL) * BUILD.rise + BUILD.jitter);
+      const tCover = R[0] + (R[1] - R[0]) * BUILD.jitter + (R[1] - R[0]) * BUILD.rise * (h / FRONT_FULL);
+      expect(tLand).toBeLessThanOrEqual(tCover + 1e-9);
+      expect(frontArriving(tCover + 1e-6, R)).toBeGreaterThanOrEqual(h - 1e-3);
+    }
+  });
+  it('logo: inteira de 0 a 1, sai no vão 1→2, volta (plana) no vão 10→11', () => {
+    expect(logoFront(0)).toBe(FRONT_FULL);
+    expect(logoFront(1)).toBe(FRONT_FULL);
+    expect(logoFront(1.5)).toBe(0);
+    expect(logoFront(2)).toBe(0);
+    expect(logoFront(6)).toBe(0);
+    expect(logoFront(10.95)).toBeCloseTo(FRONT_FULL, 9);
+    expect(logoFront(11)).toBe(FRONT_FULL);
+  });
+  it('acabamento (reflexos) segue a frente', () => {
     expect(finishFor(4, 4)).toBe(1);
-    expect(finishFor(4, 3.5)).toBe(0);
-    expect(finishFor(4, 3.97)).toBeGreaterThan(0.5);
+    expect(finishFor(4, 3.3)).toBe(0);
     expect(finishFor(4, 4.5)).toBe(0);
+  });
+  it('estados 2 e 9 sem objeto nem partículas: o par é objeto→nuvem (reservatório) ou nuvem→objeto', () => {
+    const a = transitionAt(1.5), b = transitionAt(2.5), c = transitionAt(8.5), d = transitionAt(10.5);
+    expect([a.from, a.to]).toEqual(['logo', 'cloud']);
+    expect([b.from, b.to]).toEqual(['cloud', 'software']);
+    expect([c.from, c.to]).toEqual(['modelos', 'cloud']);
+    expect([d.from, d.to]).toEqual(['cloud', 'logo']);
+    expect(transitionAt(9.5).none).toBe(true);
+  });
+  it('ordenação por altura: índice cresce com h (+1) ou decresce (-1); permutação sem perda', () => {
+    const set = sampleSurface(new THREE.BoxGeometry(1, 3, 1), 2000, 9);
+    const up = new THREE.Vector3(0, 1, 0);
+    const asc = orderByHeight(set, up, 1), desc = orderByHeight(set, up, -1);
+    const corr = (h: Float32Array, sign: number) => { let ok = 0; for (let i = 1; i < h.length; i++) if ((h[i] - h[i - 1]) * sign >= -0.03) ok++; return ok / (h.length - 1); };
+    expect(corr(asc.h, 1)).toBeGreaterThan(0.99);
+    expect(corr(desc.h, -1)).toBeGreaterThan(0.99);
+    const sum = (a: Float32Array) => a.reduce((x, y) => x + y, 0);
+    expect(sum(asc.set.pos)).toBeCloseTo(sum(set.pos), 2);
+    expect(asc.set.count).toBe(set.count);
   });
   it('transitionAt: pares coerentes e "none" em logo→logo e nuvem→nuvem', () => {
     expect(transitionAt(0.5).none).toBe(true);
@@ -274,7 +356,7 @@ describe('fases da transição (v4)', () => {
     expect(t.from).toBe('software');
     expect(t.to).toBe('ia');
     expect(t.m).toBeCloseTo(0.25, 9);
-    for (const f of [transitionAt(1.5), transitionAt(2.5), transitionAt(8.5), transitionAt(10.5)]) expect(MATTER_FORMATIONS).toContain(f.from);
+    for (const f of [transitionAt(1.5), transitionAt(2.5), transitionAt(8.5), transitionAt(10.5)]) expect([...MATTER_FORMATIONS, 'cloud']).toContain(f.from);
   });
   it('estados de repouso: nenhuma partícula (m = 0 ou 1) e o objeto da âncora é o da fase', () => {
     for (let n = 0; n < STATE_COUNT; n++) {
@@ -287,8 +369,12 @@ describe('fases da transição (v4)', () => {
 describe('matéria: amostragem genérica', () => {
   const box = () => new THREE.BoxGeometry(2, 1, 1);
   it('contagens por tier', () => {
-    expect(MATTER_COUNT).toEqual({ high: 90000, mobile: 36000, low: 16000 });
-    expect(MATTER_FORMATIONS).toContain('cloud');
+    expect(MATTER_COUNT.high).toBeLessThanOrEqual(MATTER_COUNT.mobile * 2.5);
+    expect(MATTER_COUNT.low).toBeLessThanOrEqual(MATTER_COUNT.mobile);
+    expect(MATTER_COMBOS.A).toEqual({ count: 90000, px: 1.5 });
+    expect(MATTER_COMBOS.D).toEqual({ count: 12000, px: 4.2 });
+    // só objetos têm camada de textura; o reservatório é procedural
+    expect(MATTER_FORMATIONS).not.toContain('cloud');
   });
   it('22% sobre arestas vivas (rank ≈ 0) e o resto por área com rank em [0,1]', () => {
     const set = sampleSurface(box(), 4000, 1);
@@ -340,10 +426,6 @@ describe('matéria: amostragem genérica', () => {
     expect(data.length).toBe(16 * 16 * 16);
     expect(Math.min(...data)).toBeLessThan(40);
     expect(Math.max(...data)).toBeGreaterThan(200);
-  });
-  it('nuvem: amostras em [-0.5,0.5]³', () => {
-    const c = cloudSet(1000);
-    for (const v of c.pos) expect(Math.abs(v)).toBeLessThanOrEqual(0.5);
   });
 });
 

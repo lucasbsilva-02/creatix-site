@@ -324,3 +324,40 @@ export function buildRankVolume(set: SurfaceSet, res = 32) {
   tex.needsUpdate = true;
   return { tex, min, size: full };
 }
+
+/**
+ * Ordena as amostras pela altura (eixo `up`, no espaço local): dir = +1 deixa o índice crescer com a altura, -1 o
+ * inverso. Com a paridade alternada ao longo da cadeia de objetos, a partícula que sai primeiro de cima de A chega
+ * primeiro embaixo em B (PLAN-v5 §4): o fluxo é uma esteira, sem cruzar a si mesmo, e todas voam por tempos parecidos.
+ * Devolve um novo conjunto (permutação) e a altura normalizada de cada amostra (0..1).
+ */
+export function orderByHeight(set: SurfaceSet, up: THREE.Vector3, dir: 1 | -1, seed = 5): { set: SurfaceSet; h: Float32Array } {
+  const n = set.count;
+  const key = new Float32Array(n);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const k = set.pos[i * 3] * up.x + set.pos[i * 3 + 1] * up.y + set.pos[i * 3 + 2] * up.z;
+    key[i] = k;
+    if (k < lo) lo = k;
+    if (k > hi) hi = k;
+  }
+  const span = Math.max(1e-6, hi - lo);
+  const rng = mulberry32(seed);
+  const order = Array.from({ length: n }, (_, i) => i);
+  const sk = new Float32Array(n);
+  for (let i = 0; i < n; i++) sk[i] = (key[i] - lo) / span + (rng() - 0.5) * 0.02;
+  order.sort((a, b) => (dir > 0 ? sk[a] - sk[b] : sk[b] - sk[a]));
+  const out: SurfaceSet = {
+    ...set,
+    pos: new Float32Array(n * 3), nrm: new Float32Array(n * 3), rank: new Float32Array(n), role: new Float32Array(n),
+  };
+  const h = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = order[i];
+    for (let k = 0; k < 3; k++) { out.pos[i * 3 + k] = set.pos[s * 3 + k]; out.nrm[i * 3 + k] = set.nrm[s * 3 + k]; }
+    out.rank[i] = set.rank[s];
+    out.role[i] = set.role[s];
+    h[i] = (key[s] - lo) / span;
+  }
+  return { set: out, h };
+}
