@@ -1211,7 +1211,8 @@ export class Experience {
   };
 
   private onPointerUp = (e: PointerEvent) => {
-    const p = this.press;
+    // cópia dos valores (não da referência): zerar `ok` antes de ler anulava todo clique real
+    const p = { ...this.press };
     this.press.ok = false;
     if (!p.ok || this.opts.reducedMotion) return;
     if (performance.now() - p.t > CLICK_ZONE.maxMs || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_ZONE.slop) return;
